@@ -1,7 +1,6 @@
 /* Cross-project Tasks uses the existing card, chip, button and disclosure vocabulary. */
 .task-view-stream { padding: 18px clamp(12px, 3vw, 28px) 28px; }
 .task-scope { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 16px; }
-.task-view-stream > .launch-requests { margin-bottom: 20px; }
 .task-view-group { margin-bottom: 24px; }
 .task-view-group-head { display: flex; align-items: center; min-height: 36px; margin: 0 0 9px; border-bottom: 1px solid var(--line); }
 .task-view-group-head h2 { margin: 0; font-size: 15px; letter-spacing: -0.015em; }

@@ -9,12 +9,10 @@ final class ServerMenuModel: ObservableObject {
   /// The terminal broker: tmux sessions and the PTYs attached to them. It
   /// runs for the life of the app, whether or not the server does.
   let terminals: TerminalBrokerService
-  let approvalNotifier = ServerApprovalNotifier()
   lazy var launcher = LauncherService(
     server: { [weak self] in self?.launcherServer },
     broker: InProcessLauncherBroker(current: { [weak self] in self?.terminals.inProcessBroker }),
-    journal: FileLauncherJournal(folder: controller.paths.appSupport.appendingPathComponent("launcher-journal")),
-    notifier: approvalNotifier)
+    journal: FileLauncherJournal(folder: controller.paths.appSupport.appendingPathComponent("launcher-journal")))
   /// Every account's quota windows, read at start and every 5 minutes for the policy and the Accounts sheet
   /// (docs/accounts.md, "Usage probe"). The catalog's Claude accounts also go to the broker's live-session check.
   lazy var usage = UsageProbeService(
@@ -48,10 +46,6 @@ final class ServerMenuModel: ObservableObject {
     installer = CommandLineInstaller(paths: paths)
     let terminals = TerminalBrokerService(paths: paths)
     self.terminals = terminals
-    terminals.launcherDecision = { [weak self] requestId, templateId, approve in
-      guard let self else { return .failure(.init(.internal, "launcher approval is unavailable")) }
-      return await self.launcher.decide(requestId: requestId, templateId: templateId, approve: approve)
-    }
     // The moment the supervisor sees the server exit or become ready.
     controller.onStateChange = { [weak self] _ in
       self?.launcher.serverChanged()

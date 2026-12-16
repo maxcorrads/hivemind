@@ -96,10 +96,6 @@ public final class TerminalBroker {
   public let configPath: String
   /// Called after anything the menu shows changed.
   public var onChange: (@MainActor () -> Void)?
-  /// Server.app signs a Human's native approval after the verified page
-  /// sends it through this broker. Nil in tests/other hosts.
-  public var launcherDecision: (@MainActor (String, TemplateID?, Bool) async -> Result<Void, BrokerProtocolError>)?
-
   public private(set) var isRunning = false
   /// Where tmux was found last; looked up again on every hello.
   public private(set) var tmuxPath: String?
@@ -258,7 +254,7 @@ public final class TerminalBroker {
   func sweepSecrets() {
     guard let store = deps.secrets else { return }
     let removed = store.sweep()
-    if removed > 0 { deps.log("[broker] removed \(removed) unread launch secret file(s)") }
+    if removed > 0 { deps.log("[broker] removed \(removed) unread launch file(s)") }
   }
 
   func removed(_ connection: BrokerConnection) {
@@ -568,8 +564,7 @@ public final class BrokerConnection {
         guard let broker else { return }
         self?.reply(await broker.conversationsOnHost(host, agents: agents).map { .conversations($0) }, id: id)
       }
-    case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .attachCommand,
-         .launcherApprove, .launcherReject:
+    case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .attachCommand:
       enqueue(frame)
     }
   }
@@ -653,24 +648,8 @@ public final class BrokerConnection {
       await kill(session, id: id)
     case .attachCommand(let session):
       await attachCommand(session, id: id)
-    case .launcherApprove(let requestId, let templateId):
-      await decide(requestId: requestId, templateId: templateId, approve: true, id: id)
-    case .launcherReject(let requestId):
-      await decide(requestId: requestId, templateId: nil, approve: false, id: id)
     case .hello, .input, .resize, .detach, .secretsList, .secretsSet, .secretsDelete, .accountPrepare, .conversationsFind:
       break
-    }
-  }
-
-  private func decide(requestId: String, templateId: TemplateID?, approve: Bool, id: String?) async {
-    guard let decision = broker?.launcherDecision else {
-      return send(.error(BrokerProtocolError(.internal, "launcher approval is unavailable")), id: id)
-    }
-    switch await decision(requestId, templateId, approve) {
-    case .success:
-      send(.launcherDecided(requestId: requestId, action: approve ? "approve" : "reject"), id: id)
-    case .failure(let error):
-      send(.error(error), id: id)
     }
   }
 
@@ -760,7 +739,7 @@ public final class BrokerConnection {
     var errors: [BrokerLaunchFailure] = []
     for (index, (launch, name)) in zip(launches, names).enumerated() {
       if existing.contains(name) {
-        // Reused: nothing runs, so its secrets and variables (if any) are never written. A session on a host is
+        // Reused: nothing runs, so its variables (if any) are never written. A session on a host is
         // reused where it runs, whatever host the launch named.
         results.append(name)
         continue
@@ -823,7 +802,7 @@ public final class BrokerConnection {
       // file is written once every check has passed, below, and its variable goes in the launch file.
       let tap = launch.account?.driver == .claude && broker.deps.secrets != nil ? broker.deps.claudeTap : nil
       if let account = launch.account {
-        if let message = account.environmentConflict(in: launch.environment, secretNames: launch.secrets?.names ?? []) {
+        if let message = account.environmentConflict(in: launch.environment, secretNames: []) {
           results.append(nil)
           errors.append(BrokerLaunchFailure(index: index, code: .badMessage, message: "launches[\(index)].account: \(message)"))
           continue
@@ -851,8 +830,7 @@ public final class BrokerConnection {
       if launch.handsVariables || !accountVariables.isEmpty || tap != nil {
         guard let store = broker.deps.secrets else {
           results.append(nil)
-          let message = launch.secrets != nil ? "launches[\(index)].secrets: this broker cannot pass secrets"
-            : launch.environment != nil ? "launches[\(index)].environment: this broker cannot pass environment variables"
+          let message = launch.environment != nil ? "launches[\(index)].environment: this broker cannot pass environment variables"
             : launch.template != nil ? "launches[\(index)].template: this broker cannot pass template secrets"
             : "launches[\(index)].account: this broker cannot pass account variables"
           errors.append(BrokerLaunchFailure(index: index, code: .internal, message: message))
@@ -909,10 +887,10 @@ public final class BrokerConnection {
         }
       }
       if let file = environmentFile, let store = broker.deps.secrets {
-        do { try store.write(environment: fileEnvironment, secrets: launch.secrets, templateSecrets: templateSecrets, to: file) } catch {
+        do { try store.write(environment: fileEnvironment, templateSecrets: templateSecrets, to: file) } catch {
           broker.deps.log("[broker] \(name): cannot write its launch file: \(error.message)")
           results.append(nil)
-          let field = launch.secrets != nil ? "secrets" : launch.environment != nil ? "environment" : launch.template != nil ? "template" : "account"
+          let field = launch.environment != nil ? "environment" : launch.template != nil ? "template" : "account"
           errors.append(BrokerLaunchFailure(index: index, code: .internal, message: "launches[\(index)].\(field): \(error.message)"))
           continue
         }

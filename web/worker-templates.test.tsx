@@ -7,6 +7,7 @@ import { Window } from "happy-dom";
 import { act } from "react";
 import { Hive } from "../src/server/hive.ts";
 import { createApp } from "../src/server/app.ts";
+import { insertRow } from "../src/server/test-fixtures.ts";
 import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { emptyTemplateSpec, environmentText, secretNamesFrom, templateCommandPreview, WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 
@@ -18,26 +19,27 @@ after(() => window.happyDOM.close());
 test("environment text round-trips through the field's parser, quotes included", () => {
   const environment = { PLAIN: "1", JSON: '{"snapshot":false}', DOUBLE: '"quoted"', SINGLE: "'quoted'", EMPTY: "", SPACES: "  a b  " };
   assert.deepEqual(parseLaunchEnvironment(environmentText(environment)).environment, environment);
-  assert.deepEqual(secretNamesFrom(" OPENCODE_API_KEY \n\nOTHER_KEY\n"), ["OPENCODE_API_KEY", "OTHER_KEY"]);
+  assert.deepEqual(secretNamesFrom(" GITHUB_TOKEN \n\nOTHER_KEY\n"), ["GITHUB_TOKEN", "OTHER_KEY"]);
 });
 
 test("the command preview uses the launch builder and reports what it refuses", () => {
   const project = { slug: "acme", worktree: "/work/acme" };
   const ok = templateCommandPreview({ ...emptyTemplateSpec(), software: "codex2", model: "gpt-6-sol", effort: "high",
-    environment: { OPENCODE_DISABLE_FFF: "1" } }, project);
+    environment: { TOOL_DISABLE_CACHE: "1" } }, project);
   assert.ok(ok.ok);
-  assert.match(ok.text, /^OPENCODE_DISABLE_FFF='1' /);
+  assert.match(ok.text, /^TOOL_DISABLE_CACHE='1' /);
   assert.match(ok.text, /codex2/);
   assert.match(ok.text, /gpt-6-sol/);
   const refused = templateCommandPreview({ ...emptyTemplateSpec(), extraFlags: "--x $(whoami)" }, project);
   assert.equal(refused.ok, false);
 });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, seed?: (hive: Hive, projectId: string) => void) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "worker-templates-ui-"));
   const hive = new Hive(path.join(dir, "hive.db"));
   const app = createApp(hive);
   const project = hive.projects.listProjects()[0]!;
+  seed?.(hive, project.id);
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
     return app.request(url, init);
@@ -83,18 +85,18 @@ test("Human creates, edits, duplicates and deletes a template from the sheet", a
   await f.type("Slug", "codex-senior");
   await f.type("When to use it", "Backend work that needs care.");
   await f.type("Software", "codex2");
-  await f.type("Environment variables", "OPENCODE_DISABLE_FFF=1");
-  await f.type("Secret names", "OPENCODE_API_KEY");
-  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /OPENCODE_DISABLE_FFF='1' .*codex2/);
+  await f.type("Environment variables", "TOOL_DISABLE_CACHE=1");
+  await f.type("Secret names", "GITHUB_TOKEN");
+  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /TOOL_DISABLE_CACHE='1' .*codex2/);
   await f.submit();
 
   const [saved] = f.hive.workerTemplates.list(f.project.id);
   assert.ok(saved);
   assert.equal(saved.slug, "codex-senior");
-  assert.deepEqual(saved.spec.environment, { OPENCODE_DISABLE_FFF: "1" });
-  assert.deepEqual(saved.spec.secretNames, ["OPENCODE_API_KEY"]);
+  assert.deepEqual(saved.spec.environment, { TOOL_DISABLE_CACHE: "1" });
+  assert.deepEqual(saved.spec.secretNames, ["GITHUB_TOKEN"]);
   assert.match(f.host.textContent!, /Codex senior/);
-  assert.match(f.host.textContent!, /Secrets: OPENCODE_API_KEY/);
+  assert.match(f.host.textContent!, /Secrets: GITHUB_TOKEN/);
 
   await f.click("Edit Codex senior");
   assert.match(f.host.textContent!, /Secret values are entered in Hivemind\.app on the Mac, and kept/,
@@ -115,6 +117,28 @@ test("Human creates, edits, duplicates and deletes a template from the sheet", a
   await f.click("Delete Codex senior (copy)");
   await f.click("Delete");
   assert.deepEqual(f.hive.workerTemplates.list(f.project.id).map(item => item.slug), ["codex-senior"]);
+});
+
+test("a template left with OpenCode says why it is off, and saves again with another Software", async t => {
+  // As the upgrade leaves a template that ran OpenCode: every setting kept, turned off.
+  const f = await fixture(t, (hive, projectId) => insertRow(hive, "worker_templates", { id: "t-opencode", project_id: projectId,
+    slug: "opencode-senior", revision: 2, created_at: 1, updated_at: 1, spec: JSON.stringify({ ...emptyTemplateSpec(),
+      label: "OpenCode senior", description: "Backend work.", software: "opencode", enabled: false }) }));
+  assert.match(f.host.textContent!, /Disabled · opencode/);
+  assert.match(f.host.textContent!, /OpenCode is no longer supported: choose another Software\. Brains cannot use this template until it is edited\./);
+
+  await f.click("Edit OpenCode senior");
+  assert.match(f.host.querySelector(".launch-preview .err")!.textContent!, /OpenCode is no longer supported/);
+  assert.equal(f.button("Save template")!.disabled, true);
+  await f.type("Software", "codex");
+  const enabled = f.host.querySelector('input[type="checkbox"]') as unknown as HTMLInputElement;
+  await act(async () => enabled.click());
+  assert.equal(f.button("Save template")!.disabled, false);
+  await f.submit();
+  const saved = f.hive.workerTemplates.get("t-opencode");
+  assert.deepEqual({ software: saved.spec.software, enabled: saved.spec.enabled, revision: saved.revision },
+    { software: "codex", enabled: true, revision: 3 });
+  assert.doesNotMatch(f.host.textContent!, /no longer supported/);
 });
 
 test("the server's reason is shown and nothing is saved", async t => {

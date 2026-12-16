@@ -119,10 +119,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       agentTraffic: hive.traffic.snapshot(agents.map(item => item.id)),
       archivedChannelIds: hive.archives.archivedChannelIds(channels), autoArchiveTaskChannels: hive.archives.autoArchiveTaskChannels(),
       ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(),
-      launcherAvailable: Boolean(hooks.instanceSecret) });
+      });
   });
-  // Public Human-session projection; launch commands and claim tickets stay in the signed native channel.
-  ui.get("/launch-requests", c => c.json({ requests: hive.launcherQueue.listPending() }));
   // Resume same employees: each employee's last CLI conversation, from the transcripts on this Mac (docs/terminal-broker.md).
   ui.get("/agents/conversations", async c => {
     hive.identity.getAgent("human");
@@ -171,10 +169,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   });
   ui.post('/tasks/:id/control', async c => c.json(hive.tasks.control(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw))));
-  ui.patch("/agents/:name/launch-mode", async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json({ agent: hive.identity.setLaunchMode(hive.identity.getAgent("human"), decodeURIComponent(c.req.param("name")), body.mode) });
-  });
   ui.delete("/projects/:slug", c => {
     hive.projects.deleteProject(hive.identity.getAgent('human'), parseProjectSlug(c.req.param('slug')));
     return c.json({ ok: true });
@@ -373,8 +367,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   });
   agent.get('/me', c => {
     const me = c.get('me');
-    const you = { name: me.name, role: me.role, seniority: me.seniority, focus: me.focus, online: me.online,
-      project: me.project, ...(me.role === 'brain' ? { launchMode: me.launchMode } : {}) };
+    const you = { name: me.name, role: me.role, seniority: me.seniority, focus: me.focus, online: me.online, project: me.project };
     if (c.req.query('orders') === '1') return c.json({ you, standingOrders: standingOrders(me) });
     return c.json({ you, ordersRef: 'unchanged' });
   });

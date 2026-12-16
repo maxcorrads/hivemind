@@ -21,8 +21,8 @@ brain and worker receive them through normal delivery.
   a Node restart and the 15-second sweep processes it. Stopping a session does not prove a checkpoint was saved.
   If native closure fails, another explicit hard-pause action retries the stop; the sweep never retries it silently.
 - `{type:"resume"}` resumes a soft pause immediately. For a hard pause it requires confirmed session closure and
-  creates a new launch attempt for the same identity, using its template and current brain Approval/Auto mode.
-  The worker rereads its handoff. Failed or rejected resumes remain paused for explicit retry.
+  creates a new launch attempt for the same identity, using its template.
+  The worker rereads its handoff. A failed resume remains paused for explicit retry.
 - `{type:"cancel", reason}` cancels immediately. A task-bound worker is archived and its session is queued for closure;
   a fixed worker receives the event and remains an available identity.
 
@@ -70,8 +70,7 @@ Migration 37 adds indexes for the descending task cursor and saved launch-templa
 
 Use **Tasks** in the project sidebar or mobile navigation, or **All tasks** in the project rail/top bar. Jobs group the
 cards; active jobs remain visible before any task is assigned. Each card includes the latest saved checkpoint, template,
-worker and brain, native terminal access when available, and the actions allowed by its current state. Requests reuse
-the native launch-approval cards. A realtime change reloads the first page; use Load older tasks to browse further.
+worker and brain, native terminal access when available, and the actions allowed by its current state. A realtime change reloads the first page; use Load older tasks to browse further.
 
 **Open thread** opens the task conversation. **Message brain** opens its DM and inserts a task link into the draft;
 it does not send a message. Removed brains remain visible in task history but cannot receive new DMs.

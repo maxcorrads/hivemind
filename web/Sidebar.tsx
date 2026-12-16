@@ -18,7 +18,6 @@ type AgentActions = {
   onAgent: (agent: Agent) => void;
   onOpenPanel: (agent: Agent) => void;
   onAskAgent: (name: string, kind: "clear" | "remove") => void;
-  onSetLaunchMode?: (agent: Agent, mode: "approval" | "auto") => Promise<void>;
 };
 
 /**
@@ -398,7 +397,6 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
           onPanel={agentActions.onOpenPanel}
           onAskClear={(name) => agentActions.onAskAgent(name, "clear")}
           onAskRemove={(name) => agentActions.onAskAgent(name, "remove")}
-          onSetLaunchMode={agentActions.onSetLaunchMode}
         />
       </div>
     </div>

@@ -1,72 +1,15 @@
 import Foundation
 
-// Secrets a launch hands to its agent as environment variables, today only
-// OPENCODE_API_KEY (the Launch agent sheet's "OpenCode Go API key" field).
-// docs/terminal-broker.md#launch-secrets has the design. In short: a secret
-// is never saved by Hivemind, never logged, and never reaches argv (not
-// tmux's, not the shell's). The broker writes it, with the launch's other
-// environment variables (LaunchEnvironment), to a fresh 0600 file in a
-// private 0700 folder, and the session's script loads that file into its
-// environment and deletes it before it does anything else.
-
-/// A launch's secrets: allowlisted names, each with a short printable-ASCII
-/// value. Its description, debug description and mirror never show a value.
-public struct LaunchSecrets: Equatable, Sendable {
-  /// The only names a launch may carry. OpenCode's `opencode-go` and
-  /// `opencode` (Zen) providers read their key from OPENCODE_API_KEY.
-  public static let allowedNames: Set<String> = ["OPENCODE_API_KEY"]
-  /// UTF-8 bytes of one value, at most.
-  public static let maxValueBytes = 512
-
-  private let values: [String: String]
-
-  /// Throws bad-message for no secret, a name off the allowlist or a value
-  /// that is not 1–512 printable ASCII characters without whitespace. The
-  /// message names the field, never the value.
-  public init(_ values: [String: String]) throws(BrokerProtocolError) {
-    try self.init(values, field: "secrets")
-  }
-
-  init(_ values: [String: String], field: String) throws(BrokerProtocolError) {
-    guard !values.isEmpty else { throw .invalid(field, "must name at least one secret") }
-    for (name, value) in values {
-      guard Self.allowedNames.contains(name) else {
-        throw .invalid(field, "only \(Self.allowedNames.sorted().joined(separator: ", ")) may be passed")
-      }
-      guard Self.isValidValue(value) else {
-        throw .invalid("\(field).\(name)", "must be 1–\(Self.maxValueBytes) printable ASCII characters without spaces")
-      }
-    }
-    self.values = values
-  }
-
-  /// 1–512 bytes, each printable ASCII (0x21–0x7E): no space, tab, newline,
-  /// NUL or other control character, nothing outside ASCII.
-  public static func isValidValue(_ value: String) -> Bool {
-    let bytes = value.utf8
-    return !bytes.isEmpty && bytes.count <= maxValueBytes && bytes.allSatisfy { (0x21...0x7E).contains($0) }
-  }
-
-  /// The names, sorted.
-  public var names: [String] { values.keys.sorted() }
-
-  public func value(_ name: String) -> String? { values[name] }
-
-  /// For the wire only (BrokerRequestFrame's encoder).
-  var dictionary: [String: String] { values }
-}
-
-extension LaunchSecrets: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-  public var description: String { "LaunchSecrets(" + names.map { "\($0): <redacted>" }.joined(separator: ", ") + ")" }
-  public var debugDescription: String { description }
-  /// What dump(_:) and a struct holding this print: the names, never the values.
-  public var customMirror: Mirror {
-    Mirror(self, children: names.map { (label: $0 as String?, value: "<redacted>" as Any) }, displayStyle: .struct)
-  }
-}
+// What a launch hands to its agent as environment variables: the sheet's
+// Environment variables, the account's variables and a worker template's
+// secrets. docs/terminal-broker.md#launch-environment has the design. In
+// short: a value is never logged and never reaches argv (not tmux's, not the
+// shell's). The broker writes the variables to a fresh 0600 file in a private
+// 0700 folder, and the session's script loads that file into its environment
+// and deletes it before it does anything else.
 
 /// A launch's private file on its way to a session: every variable the
-/// launch hands it (environment and secrets), one `NAME=value` per line.
+/// launch hands it (environment and template secrets), one `NAME=value` per line.
 public struct LaunchEnvironmentFile: Equatable, Sendable {
   public let path: String
 
@@ -76,7 +19,7 @@ public struct LaunchEnvironmentFile: Equatable, Sendable {
 }
 
 extension HivemindPaths {
-  /// Where the broker hands launch secrets and environment variables to their sessions (LaunchSecretStore).
+  /// Where the broker hands environment variables and template secrets to their sessions (LaunchSecretStore).
   public var launchSecrets: URL { appSupport.appendingPathComponent("launch-secrets", isDirectory: true) }
 }
 
@@ -105,28 +48,27 @@ public struct LaunchSecretStore: Sendable {
   }
 
   /// What the file holds: one `NAME=value` line per variable, each ended by a
-  /// newline: the environment's, then the template's secrets, then the
-  /// launch's own secrets (so a later line wins), each sorted by name. No
-  /// value holds a newline (every type refuses one), so every line is one
-  /// variable; the value is the rest of the line, byte for byte.
-  public static func contents(environment: LaunchEnvironment?, secrets: LaunchSecrets?, templateSecrets: [String: String] = [:]) -> [UInt8] {
+  /// newline: the environment's, then the template's secrets (so a later
+  /// line wins), each sorted by name. No value holds a newline (every type
+  /// refuses one), so every line is one variable; the value is the rest of
+  /// the line, byte for byte.
+  public static func contents(environment: LaunchEnvironment?, templateSecrets: [String: String] = [:]) -> [UInt8] {
     var lines: [String] = []
     if let environment { lines += environment.names.map { "\($0)=\(environment.value($0)!)\n" } }
     lines += templateSecrets.keys.sorted().map { "\($0)=\(templateSecrets[$0]!)\n" }
-    if let secrets { lines += secrets.names.map { "\($0)=\(secrets.value($0)!)\n" } }
     return Array(lines.joined().utf8)
   }
 
   /// Writes the launch's variables to `file`. On failure nothing is left
   /// behind and the error (which names a path, never a value) is thrown.
   public func write(
-    environment: LaunchEnvironment?, secrets: LaunchSecrets?, templateSecrets: [String: String] = [:], to file: LaunchEnvironmentFile
+    environment: LaunchEnvironment?, templateSecrets: [String: String] = [:], to file: LaunchEnvironmentFile
   ) throws(BrokerFiles.Failure) {
     guard (file.path as NSString).deletingLastPathComponent == folder.path else {
       throw BrokerFiles.Failure("Cannot write a launch file outside \(folder.path)")
     }
     try prepareFolder()
-    try Self.create(file.path, contents: Self.contents(environment: environment, secrets: secrets, templateSecrets: templateSecrets))
+    try Self.create(file.path, contents: Self.contents(environment: environment, templateSecrets: templateSecrets))
   }
 
   /// Deletes the file if it exists: for a launch whose shell never ran.

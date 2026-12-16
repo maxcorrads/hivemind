@@ -18,9 +18,8 @@ const sanitized = (sanitize: (raw: string) => string) => (value: string, ctx: z.
   try { sanitize(value); } catch (error) { ctx.addIssue({ code: "custom", message: (error as Error).message }); }
 };
 
-/** A secret's name: an environment variable name the launch may set, OPENCODE_API_KEY included. */
+/** A secret's name: an environment variable name the launch may set. */
 export function workerSecretNameProblem(name: string): string | null {
-  if (name.toUpperCase() === "OPENCODE_API_KEY") return name === "OPENCODE_API_KEY" ? null : "write OPENCODE_API_KEY in capitals";
   return launchEnvironmentNameProblem(name);
 }
 

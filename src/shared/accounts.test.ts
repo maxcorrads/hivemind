@@ -86,7 +86,7 @@ test("a spec is strict, trims its label and keeps a shadow off the shared tree",
   assert.deepEqual(accountSpecSchema.parse(spec), { ...spec, label: "Codex work" });
   assert.ok(accountSpecSchema.safeParse({ ...spec, label: "x".repeat(80) }).success);
   for (const bad of [
-    { ...spec, label: "x".repeat(81) }, { ...spec, label: "   " }, { ...spec, driver: "opencode" }, { ...spec, command: "codex" },
+    { ...spec, label: "x".repeat(81) }, { ...spec, label: "   " }, { ...spec, driver: "cursor" }, { ...spec, command: "codex" },
     { ...spec, id: "x" }, { driver: "codex", label: "A", homePath: "" }, { ...spec, homePath: null },
   ]) assert.ok(!accountSpecSchema.safeParse(bad).success, JSON.stringify(bad));
   for (const [driver, homePath, shadowPath] of [
@@ -125,7 +125,7 @@ test("an account manages its driver's variables, in the environment or the secre
     assert.equal(accountEnvironmentConflict({ [name]: "x" }, [name], claude), null, "another driver's name");
   }
   for (const name of ACCOUNT_CONTROLLED_ENV.claude) {
-    assert.equal(accountEnvironmentConflict({ A: "1", [name]: "x" }, ["OPENCODE_API_KEY"], claude), `${name} is managed by the account Claude work; remove it.`);
+    assert.equal(accountEnvironmentConflict({ A: "1", [name]: "x" }, ["GITHUB_TOKEN"], claude), `${name} is managed by the account Claude work; remove it.`);
     assert.equal(accountEnvironmentConflict({}, ["B", name], claude), `${name} is managed by the account Claude work; remove it.`);
   }
   assert.equal(accountEnvironmentConflict({ codex_home: "x" }, [], codex), "codex_home is managed by the account Codex work; remove it.");
@@ -155,7 +155,7 @@ test("only exactly codex or claude takes an account; an alias of a driver with a
   assert.equal(accountDriverForSoftware("claude"), "claude");
   assert.equal(accountDriverForSoftware(""), "codex", "an empty Software field launches codex");
   assert.equal(accountDriverForSoftware("  claude "), "claude");
-  for (const software of ["codex2", "Codex", "CLAUDE", "claude-work", "codex-hm", "/opt/homebrew/bin/codex", "bin/claude", "opencode", "agent", "x"]) {
+  for (const software of ["codex2", "Codex", "CLAUDE", "claude-work", "codex-hm", "/opt/homebrew/bin/codex", "bin/claude", "gemini", "agent", "x"]) {
     assert.equal(accountDriverForSoftware(software), null, software);
   }
   const both = new Set<AccountDriver>(["codex", "claude"]);
@@ -165,7 +165,7 @@ test("only exactly codex or claude takes an account; an alias of a driver with a
     "claude-work launches without a Claude account: accounts apply only when Software is exactly claude.");
   assert.equal(softwareAliasWarning("codex2", new Set()), null, "no Codex accounts");
   assert.equal(softwareAliasWarning("codex2", new Set(["claude"])), null, "only Claude accounts");
-  for (const software of ["codex", "claude", "", "opencode", "opencode-hm", "agent", "cursor-agent"]) assert.equal(softwareAliasWarning(software, both), null, software);
+  for (const software of ["codex", "claude", "", "gemini", "gemini-hm", "agent", "cursor-agent"]) assert.equal(softwareAliasWarning(software, both), null, software);
 });
 
 test("the login commands set the account's variables and never HOME", () => {
@@ -255,7 +255,7 @@ test("usage windows and snapshots are strict and bounded", () => {
   assert.ok(usageSnapshotSchema.safeParse(snapshot({ windows })).success);
   for (const bad of [
     snapshot({ windows: [...windows, { ...window, key: "w8" }] }), snapshot({ windows: [window, window] }),
-    snapshot({ error: "x".repeat(201) }), { ...snapshot(), email: "someone@example.com" }, snapshot({ source: "opencode" as never }),
+    snapshot({ error: "x".repeat(201) }), { ...snapshot(), email: "someone@example.com" }, snapshot({ source: "cursor" as never }),
     snapshot({ plan: "plus" as never }), snapshot({ accountId: "" }), snapshot({ capturedAt: 1.5 }), snapshot({ limitErrorAt: undefined }),
   ]) assert.ok(!usageSnapshotSchema.safeParse(bad).success, JSON.stringify(bad));
 });

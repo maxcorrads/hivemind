@@ -88,6 +88,12 @@ export function sanitizeSoftware(raw: string): string {
   if (software.split("/").some((part) => part === "." || part === "..")) {
     throw new Error("Software must be one command (letters, digits, . _ + - /)");
   }
+  // OpenCode was a supported CLI with its own flags and prompt form. As any other command it would start without
+  // joining, so a launch saved for it (a worker template, the sheet's last Software) is refused and says why. The
+  // rule is the one its flags followed: a command named for OpenCode, unless it is a Claude or Codex alias.
+  if (/opencode/i.test(software) && !/claude|codex/i.test(software)) {
+    throw new Error("OpenCode is no longer supported: choose another Software");
+  }
   return software;
 }
 
@@ -151,11 +157,10 @@ export function sanitizeEffort(raw: string): string {
   return effort;
 }
 
-export function softwareFamily(software: string): "claude" | "codex" | "cursor" | "opencode" | "other" {
+export function softwareFamily(software: string): "claude" | "codex" | "cursor" | "other" {
   const name = effectiveSoftware(software).toLowerCase();
   if (name.includes("claude")) return "claude";
   if (name.includes("codex")) return "codex";
-  if (name.includes("opencode")) return "opencode";
   if (name === "agent" || name.includes("cursor")) return "cursor";
   return "other";
 }
@@ -175,14 +180,8 @@ export function buildModelFlags(software: string, model?: string | null, effort?
   const e = family === "cursor" ? "" : sanitizeEffort(effort ?? "");
   if (CODEX_ONLY_EFFORTS.has(e) && family !== "codex") throw new Error(`Effort ${e} is only for Codex`);
   const parts: string[] = [];
-  if (m) {
-    if (family === "codex" || family === "opencode") parts.push(`-m ${m}`);
-    else parts.push(`--model ${m}`);
-  }
-  if (e && family !== "opencode") {
-    if (family === "codex") parts.push(`-c model_reasoning_effort=${e}`);
-    else parts.push(`--effort ${e}`);
-  }
+  if (m) parts.push(family === "codex" ? `-m ${m}` : `--model ${m}`);
+  if (e) parts.push(family === "codex" ? `-c model_reasoning_effort=${e}` : `--effort ${e}`);
   return parts.join(" ");
 }
 
@@ -247,20 +246,6 @@ function joinArgs(input: LaunchInput): string {
     parts.push(`project=${sanitizeProjectSlug(input.projectSlug)}`);
   }
   return joinList(parts);
-}
-
-function heredocTag(body: string, base = "HIVEMIND_PROMPT"): string {
-  let tag = base;
-  let n = 1;
-  while (new RegExp(`^${tag}$`, "m").test(body)) {
-    tag = `${base}_${n++}`;
-  }
-  return tag;
-}
-
-function sanitizeTabTitle(raw: string): string {
-  const title = raw.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
-  return (title || "Hivemind").slice(0, 80);
 }
 
 function hiveLine(input: LaunchInput): string {
@@ -332,8 +317,8 @@ export const CLAUDE_SETTINGS_FLAG = '${HIVEMIND_CLAUDE_SETTINGS:+--settings} ${H
 
 /**
  * The launch as its two parts: the folder to start in (null when the cd
- * toggle is off or there is no path) and the command run there. The copied
- * block and the macOS app's "Open in Terminal" are both built from this.
+ * toggle is off or there is no path) and the command run there. The apps'
+ * launches and the sheet's command preview are both built from this.
  */
 export function buildLaunchCommand(input: LaunchInput): { cwd: string | null; command: string } {
   if (input.role !== "brain" && input.role !== "worker") throw new Error("Launch role must be brain or worker");
@@ -365,9 +350,7 @@ export function buildLaunchCommand(input: LaunchInput): { cwd: string | null; co
   // command substitution is needed to pass a multiline prompt.
   const quoted = shSingleQuote(prompt);
   // End variadic Claude options before the positional prompt.
-  const family = softwareFamily(software);
-  const promptArg = family === "opencode" ? `--prompt ${quoted}`
-    : family === "claude" && input.hivemindMcp ? `-- ${quoted}` : quoted;
+  const promptArg = softwareFamily(software) === "claude" && input.hivemindMcp ? `-- ${quoted}` : quoted;
   // This is fixed from the authenticated launch role, never from a template or user environment.
   // Codex passes it to the MCP subprocess through env_vars; Claude receives it in its per-launch binding above.
   const invoke = `HIVEMIND_ROLE=${shSingleQuote(input.role)} ` + [software, flags, promptArg].filter(Boolean).join(" ");
@@ -376,9 +359,9 @@ export function buildLaunchCommand(input: LaunchInput): { cwd: string | null; co
 }
 
 /**
- * The copyable block: `cd -- <path> && <command>` (or just the command), newline-terminated. `environment` (the
- * sheet's Environment variables) prefixes the command as `NAME='value' …`, for a person to paste; the apps pass
- * them beside the command instead, never in it.
+ * The command preview: `cd -- <path> && <command>` (or just the command), newline-terminated. `environment` (the
+ * sheet's Environment variables) prefixes the command as `NAME='value' …`, to show what the session runs with; the
+ * apps pass them beside the command, never in it.
  */
 export function launchBlockText(launch: { cwd: string | null; command: string }, environment?: Record<string, string> | null): string {
   const run = launchEnvironmentPrefix(environment) + launch.command;
@@ -388,68 +371,4 @@ export function launchBlockText(launch: { cwd: string | null; command: string },
 
 export function buildLaunchBlock(input: LaunchInput): string {
   return launchBlockText(buildLaunchCommand(input));
-}
-
-export function buildRosterPaste(blocks: Array<{ title: string; text: string }>): string {
-  const seats = blocks
-    .map((b) => ({
-      title: sanitizeTabTitle(b.title),
-      command: b.text.replace(/\n+$/, ""),
-    }))
-    .filter((b) => b.command.length > 0);
-  if (seats.length === 0) {
-    return ["#!/bin/zsh", "echo 'No employees to launch.' >&2", "exit 1", ""].join("\n");
-  }
-
-  const parts: string[] = [
-    "#!/bin/zsh",
-    "set -euo pipefail",
-    "if [[ \"$(uname -s)\" != Darwin ]]; then",
-    "  echo 'This launcher opens macOS Terminal windows.' >&2",
-    "  exit 1",
-    "fi",
-    'HIVEMIND_LAUNCH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/hivemind-launch.XXXXXX")',
-    "HIVEMIND_LAUNCH_ARGS=()",
-    "",
-  ];
-
-  seats.forEach((seat, i) => {
-    const rel = `${String(i + 1).padStart(2, "0")}.zsh`;
-    const fileBody = [`printf '\\033]0;%s\\007' ${shSingleQuote(seat.title)}`, seat.command].join("\n");
-    const tag = heredocTag(fileBody, `HIVEMIND_LAUNCH_${i + 1}`);
-    parts.push(
-      `cat > "$HIVEMIND_LAUNCH_DIR/${rel}" <<'${tag}'`,
-      fileBody,
-      tag,
-      `HIVEMIND_LAUNCH_ARGS+=(${shSingleQuote(seat.title)} "$HIVEMIND_LAUNCH_DIR/${rel}")`,
-      "",
-    );
-  });
-
-  parts.push(
-    "osascript - \"${HIVEMIND_LAUNCH_ARGS[@]}\" <<'HIVEMIND_OSA'",
-    "on run argv",
-    "  if (count of argv) < 2 then return",
-    "  tell application \"Terminal\"",
-    "    activate",
-    "    set i to 1",
-    "    repeat while i is less than or equal to (count of argv)",
-    "      set tabTitle to item i of argv",
-    "      set scriptPath to item (i + 1) of argv",
-    "      set newTab to do script (\"source \" & quoted form of scriptPath)",
-    "      try",
-    "        set title displays custom title of newTab to true",
-    "        set custom title of newTab to tabTitle",
-    "      end try",
-    "      delay 0.2",
-    "      set i to i + 2",
-    "    end repeat",
-    "  end tell",
-    "end run",
-    "HIVEMIND_OSA",
-    "",
-    '(sleep 30 && rm -rf "$HIVEMIND_LAUNCH_DIR") &',
-    "",
-  );
-  return parts.join("\n");
 }

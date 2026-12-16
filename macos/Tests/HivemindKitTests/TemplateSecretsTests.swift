@@ -46,8 +46,8 @@ struct TemplateSecretProtocolTests {
     #expect(TemplateID("") == nil)
   }
 
-  @Test func namesFollowTheLaunchEnvironmentRulesPlusTheOpenCodeKey() {
-    #expect(TemplateSecrets.isValidName("OPENCODE_API_KEY"))
+  @Test func namesFollowTheLaunchEnvironmentRules() {
+    #expect(TemplateSecrets.isValidName("GITHUB_TOKEN"))
     #expect(TemplateSecrets.isValidName("ANTHROPIC_API_KEY"))
     #expect(!TemplateSecrets.isValidName("PATH"))
     #expect(!TemplateSecrets.isValidName("HIVEMIND_TOKEN"))
@@ -57,12 +57,12 @@ struct TemplateSecretProtocolTests {
 
   @Test func requestsRoundTripAndTheValueNeverPrints() throws {
     let value = TemplateSecretValue(secret)!
-    for request in [BrokerRequest.secretsList(template: template), .secretsSet(template: template, name: "OPENCODE_API_KEY", value: value),
-                    .secretsDelete(template: template, name: "OPENCODE_API_KEY"), .secretsDelete(template: template, name: nil)] {
+    for request in [BrokerRequest.secretsList(template: template), .secretsSet(template: template, name: "GITHUB_TOKEN", value: value),
+                    .secretsDelete(template: template, name: "GITHUB_TOKEN"), .secretsDelete(template: template, name: nil)] {
       let line = try BrokerRequestFrame(id: "s1", request).line()
       #expect(try BrokerRequestFrame.decode(line.dropLast()) == BrokerRequestFrame(id: "s1", request))
     }
-    let frame = BrokerRequestFrame(.secretsSet(template: template, name: "OPENCODE_API_KEY", value: value))
+    let frame = BrokerRequestFrame(.secretsSet(template: template, name: "GITHUB_TOKEN", value: value))
     #expect(!String(describing: frame).contains(secret))
     #expect(!String(reflecting: frame).contains(secret))
     var dumped = ""
@@ -74,8 +74,8 @@ struct TemplateSecretProtocolTests {
     let cases: [(String, String)] = [
       (#"{"type":"secrets.list","template":"nope"}"#, "template"),
       (#"{"type":"secrets.set","template":"\#(template)","name":"PATH","value":"x"}"#, "name"),
-      (#"{"type":"secrets.set","template":"\#(template)","name":"OPENCODE_API_KEY","value":"has space \#(secret)"}"#, "value"),
-      (#"{"type":"secrets.set","template":"\#(template)","name":"OPENCODE_API_KEY"}"#, "value"),
+      (#"{"type":"secrets.set","template":"\#(template)","name":"GITHUB_TOKEN","value":"has space \#(secret)"}"#, "value"),
+      (#"{"type":"secrets.set","template":"\#(template)","name":"GITHUB_TOKEN"}"#, "value"),
       (#"{"type":"secrets.delete","template":"\#(template)","name":7}"#, "name"),
     ]
     for (json, field) in cases {
@@ -90,7 +90,7 @@ struct TemplateSecretProtocolTests {
   }
 
   @Test func theSecretsEventRoundTrips() throws {
-    let frame = BrokerEventFrame(id: "s1", .secrets(template: template, names: ["ANTHROPIC_API_KEY", "OPENCODE_API_KEY"]))
+    let frame = BrokerEventFrame(id: "s1", .secrets(template: template, names: ["ANTHROPIC_API_KEY", "GITHUB_TOKEN"]))
     #expect(try BrokerEventFrame.decode(try frame.line().dropLast()) == frame)
   }
 }
@@ -107,20 +107,20 @@ struct TemplateSecretBrokerTests {
   @Test func setListAndDeleteAnswerWithNamesOnly() async {
     await harness.start()
     let (transport, connection) = await harness.client()
-    await harness.send(connection, .secretsSet(template: template, name: "OPENCODE_API_KEY", value: TemplateSecretValue(secret)!), id: "a")
+    await harness.send(connection, .secretsSet(template: template, name: "GITHUB_TOKEN", value: TemplateSecretValue(secret)!), id: "a")
     await harness.send(connection, .secretsSet(template: template, name: "ANTHROPIC_API_KEY", value: TemplateSecretValue("k-2")!), id: "b")
     await harness.send(connection, .secretsList(template: template), id: "c")
-    await harness.send(connection, .secretsDelete(template: template, name: "OPENCODE_API_KEY"), id: "d")
+    await harness.send(connection, .secretsDelete(template: template, name: "GITHUB_TOKEN"), id: "d")
     await harness.send(connection, .secretsDelete(template: template, name: nil), id: "e")
     #expect(transport.take() == [
-      BrokerEventFrame(id: "a", .secrets(template: template, names: ["OPENCODE_API_KEY"])),
-      BrokerEventFrame(id: "b", .secrets(template: template, names: ["ANTHROPIC_API_KEY", "OPENCODE_API_KEY"])),
-      BrokerEventFrame(id: "c", .secrets(template: template, names: ["ANTHROPIC_API_KEY", "OPENCODE_API_KEY"])),
+      BrokerEventFrame(id: "a", .secrets(template: template, names: ["GITHUB_TOKEN"])),
+      BrokerEventFrame(id: "b", .secrets(template: template, names: ["ANTHROPIC_API_KEY", "GITHUB_TOKEN"])),
+      BrokerEventFrame(id: "c", .secrets(template: template, names: ["ANTHROPIC_API_KEY", "GITHUB_TOKEN"])),
       BrokerEventFrame(id: "d", .secrets(template: template, names: ["ANTHROPIC_API_KEY"])),
       BrokerEventFrame(id: "e", .secrets(template: template, names: [])),
     ])
     #expect(!String(decoding: transport.sent, as: UTF8.self).contains(secret), "no value ever goes back to a client")
-    #expect(harness.logs.contains { $0.contains("set secret OPENCODE_API_KEY") })
+    #expect(harness.logs.contains { $0.contains("set secret GITHUB_TOKEN") })
     #expect(!harness.logs.joined().contains(secret))
   }
 
@@ -152,7 +152,7 @@ struct TemplateSecretBrokerTests {
     await harness.start()
     let (other, client) = await harness.client()
     vault.failure = "Cannot read in the Keychain: locked"
-    await harness.send(client, .secretsSet(template: template, name: "OPENCODE_API_KEY", value: TemplateSecretValue(secret)!), id: "y")
+    await harness.send(client, .secretsSet(template: template, name: "GITHUB_TOKEN", value: TemplateSecretValue(secret)!), id: "y")
     #expect(other.take() == [BrokerEventFrame(id: "y", .error(code: .internal, message: "Cannot read in the Keychain: locked", stream: nil))])
   }
 }
@@ -162,15 +162,15 @@ struct TemplateSecretBridgeTests {
   @Test func pageMessagesAreParsedStrictly() {
     #expect(BridgeMessage(body: ["type": "template-secrets-list", "id": "p1", "template": template.rawValue])
       == .templateSecretsList(id: "p1", template: template))
-    #expect(BridgeMessage(body: ["type": "template-secrets-set", "id": "p2", "template": template.rawValue, "name": "OPENCODE_API_KEY", "value": secret])
-      == .templateSecretsSet(id: "p2", template: template, name: "OPENCODE_API_KEY", value: TemplateSecretValue(secret)!))
+    #expect(BridgeMessage(body: ["type": "template-secrets-set", "id": "p2", "template": template.rawValue, "name": "GITHUB_TOKEN", "value": secret])
+      == .templateSecretsSet(id: "p2", template: template, name: "GITHUB_TOKEN", value: TemplateSecretValue(secret)!))
     #expect(BridgeMessage(body: ["type": "template-secrets-delete", "template": template.rawValue, "name": NSNull()])
       == .templateSecretsDelete(id: nil, template: template, name: nil))
     for bad: [String: Any] in [
       ["type": "template-secrets-list", "template": "nope"],
       ["type": "template-secrets-set", "template": template.rawValue, "name": "PATH", "value": "x"],
-      ["type": "template-secrets-set", "template": template.rawValue, "name": "OPENCODE_API_KEY", "value": "has space"],
-      ["type": "template-secrets-set", "template": template.rawValue, "name": "OPENCODE_API_KEY"],
+      ["type": "template-secrets-set", "template": template.rawValue, "name": "GITHUB_TOKEN", "value": "has space"],
+      ["type": "template-secrets-set", "template": template.rawValue, "name": "GITHUB_TOKEN"],
       ["type": "template-secrets-delete", "template": template.rawValue, "name": 3],
     ] {
       #expect(BridgeMessage(body: bad) == nil)
@@ -178,16 +178,16 @@ struct TemplateSecretBridgeTests {
   }
 
   @Test func theAnswerCarriesNamesAndThePageID() {
-    let event = BridgeTerminalEvent(BrokerEventFrame(.secrets(template: template, names: ["OPENCODE_API_KEY"])), id: "p1")
-    #expect(event == .templateSecrets(id: "p1", template: template, names: ["OPENCODE_API_KEY"]))
+    let event = BridgeTerminalEvent(BrokerEventFrame(.secrets(template: template, names: ["GITHUB_TOKEN"])), id: "p1")
+    #expect(event == .templateSecrets(id: "p1", template: template, names: ["GITHUB_TOKEN"]))
     #expect(event?.detail["type"] as? String == "template-secrets")
-    #expect(event?.detail["names"] as? [String] == ["OPENCODE_API_KEY"])
+    #expect(event?.detail["names"] as? [String] == ["GITHUB_TOKEN"])
   }
 
   @Test func anUnverifiedPageIsRefused() {
     #expect(TerminalTrustGate.refusal(.templateSecretsList(id: "p1", template: template))
       == .answer(.error(id: "p1", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)))
-    #expect(TerminalTrustGate.refusal(.templateSecretsSet(id: "p2", template: template, name: "OPENCODE_API_KEY", value: TemplateSecretValue(secret)!))
+    #expect(TerminalTrustGate.refusal(.templateSecretsSet(id: "p2", template: template, name: "GITHUB_TOKEN", value: TemplateSecretValue(secret)!))
       == .answer(.error(id: "p2", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)))
   }
 
@@ -198,11 +198,11 @@ struct TemplateSecretBridgeTests {
       home: "/Users/me", tmuxConfigPath: "/tmp/tmux.conf", now: { recorder.clock },
       deliver: { recorder.delivered.append($0) }, openTerminals: { recorder.opened.append($0) }, scheduler: FakeScheduler()))
     client.status = BrokerClientStatus(connection: .connected, tmuxPath: "/opt/homebrew/bin/tmux")
-    router.handle(.templateSecretsSet(id: "p1", template: template, name: "OPENCODE_API_KEY", value: TemplateSecretValue(secret)!))
+    router.handle(.templateSecretsSet(id: "p1", template: template, name: "GITHUB_TOKEN", value: TemplateSecretValue(secret)!))
     #expect(client.started == 1)
-    #expect(client.sent == [.secretsSet(template: template, name: "OPENCODE_API_KEY", value: TemplateSecretValue(secret)!)])
-    client.answer(.secrets(template: template, names: ["OPENCODE_API_KEY"]))
-    #expect(recorder.delivered == [.templateSecrets(id: "p1", template: template, names: ["OPENCODE_API_KEY"])])
+    #expect(client.sent == [.secretsSet(template: template, name: "GITHUB_TOKEN", value: TemplateSecretValue(secret)!)])
+    client.answer(.secrets(template: template, names: ["GITHUB_TOKEN"]))
+    #expect(recorder.delivered == [.templateSecrets(id: "p1", template: template, names: ["GITHUB_TOKEN"])])
     router.handle(.templateSecretsList(id: "p2", template: template))
     router.pageDidChange()
     client.answer(.secrets(template: template, names: []))
@@ -225,14 +225,14 @@ struct TemplateLaunchTests {
     ((try? FileManager.default.contentsOfDirectory(atPath: store.folder.path)) ?? []).map { store.folder.appendingPathComponent($0).path }
   }
 
-  func launch(_ agent: String = "Forge-api", environment: LaunchEnvironment? = nil, secrets: LaunchSecrets? = nil) throws -> BrokerLaunch {
-    try BrokerLaunch(project: "acme", agent: agent, title: "Acme - \(agent)", cwd: "/Users/me/acme", command: "opencode-hm",
-                     secrets: secrets, environment: environment, template: template)
+  func launch(_ agent: String = "Forge-api", environment: LaunchEnvironment? = nil) throws -> BrokerLaunch {
+    try BrokerLaunch(project: "acme", agent: agent, title: "Acme - \(agent)", cwd: "/Users/me/acme", command: "codex-hm",
+                     environment: environment, template: template)
   }
 
   @Test func theBrokerAddsTheTemplateSecretsFromItsVaultNeverFromTheClient() async throws {
     let (h, store, vault) = try harness()
-    vault.values[template.rawValue] = ["OPENCODE_API_KEY": secret, "OTHER_KEY": "k-2"]
+    vault.values[template.rawValue] = ["GITHUB_TOKEN": secret, "OTHER_KEY": "k-2"]
     await h.start()
     let (transport, connection) = await h.client()
     await h.send(connection, .launch([try launch(environment: try LaunchEnvironment(["A": "1"]))]), id: "go")
@@ -240,17 +240,17 @@ struct TemplateLaunchTests {
     #expect(transport.take().first == BrokerEventFrame(id: "go", .launched(names: [session], created: [session], errors: [])))
     let written = files(store)
     #expect(written.count == 1)
-    #expect(try Data(contentsOf: URL(fileURLWithPath: written[0])) == Data("A=1\nOPENCODE_API_KEY=\(secret)\nOTHER_KEY=k-2\n".utf8))
+    #expect(try Data(contentsOf: URL(fileURLWithPath: written[0])) == Data("A=1\nGITHUB_TOKEN=\(secret)\nOTHER_KEY=k-2\n".utf8))
     #expect(!h.tmux.calls.joined().contains { $0.contains(secret) })
     #expect(!h.logs.joined().contains(secret))
-    #expect(h.logs.contains { $0.contains("template secrets [\"OPENCODE_API_KEY\", \"OTHER_KEY\"]") })
+    #expect(h.logs.contains { $0.contains("template secrets [\"GITHUB_TOKEN\", \"OTHER_KEY\"]") })
     #expect(!String(decoding: transport.sent, as: UTF8.self).contains(secret))
   }
 
-  @Test func theLaunchsOwnSecretWinsOverTheTemplates() {
-    let bytes = LaunchSecretStore.contents(environment: nil, secrets: try? LaunchSecrets(["OPENCODE_API_KEY": "typed"]),
-                                           templateSecrets: ["OPENCODE_API_KEY": "kept"])
-    #expect(String(decoding: bytes, as: UTF8.self) == "OPENCODE_API_KEY=kept\nOPENCODE_API_KEY=typed\n", "the later line is exported last")
+  @Test func theTemplatesSecretWinsOverAVariableOfTheSameName() throws {
+    let bytes = LaunchSecretStore.contents(environment: try LaunchEnvironment(["GITHUB_TOKEN": "typed"]),
+                                           templateSecrets: ["GITHUB_TOKEN": "kept"])
+    #expect(String(decoding: bytes, as: UTF8.self) == "GITHUB_TOKEN=typed\nGITHUB_TOKEN=kept\n", "the later line is exported last")
   }
 
   @Test func aTemplateWithoutKeptSecretsStillLaunchesAndAVaultFailureDoesNot() async throws {
@@ -261,20 +261,20 @@ struct TemplateLaunchTests {
     if case .launched(let names, _, let errors) = transport.events().first { #expect(names.first != nil && errors.isEmpty) }
     #expect(files(store).count == 1, "an empty launch file; the script reads and deletes it")
 
-    vault.failure = "Cannot read OPENCODE_API_KEY in the Keychain: locked"
+    vault.failure = "Cannot read GITHUB_TOKEN in the Keychain: locked"
     await h.send(connection, .launch([try launch("Forge-web")]))
     guard case .launched(let names, _, let errors) = transport.events().first else {
       Issue.record("no answer")
       return
     }
     #expect(names == [nil])
-    #expect(errors == [BrokerLaunchFailure(index: 0, code: .internal, message: "launches[0].template: Cannot read OPENCODE_API_KEY in the Keychain: locked")])
+    #expect(errors == [BrokerLaunchFailure(index: 0, code: .internal, message: "launches[0].template: Cannot read GITHUB_TOKEN in the Keychain: locked")])
   }
 
   @Test func theTemplateTravelsOnTheWireAndThroughTheBridge() throws {
     let frame = BrokerRequestFrame(id: "l", .launch([try launch()]))
     #expect(try BrokerRequestFrame.decode(try frame.line().dropLast()) == frame)
-    let body: [String: Any] = ["project": "acme", "agent": "Forge-api", "title": "Acme - Forge-api", "cwd": "~/acme", "command": "opencode-hm",
+    let body: [String: Any] = ["project": "acme", "agent": "Forge-api", "title": "Acme - Forge-api", "cwd": "~/acme", "command": "codex-hm",
                                "template": template.rawValue]
     #expect(TerminalSessionLaunch(body: body)?.brokerLaunch(home: "/Users/me")?.template == template)
     var bad = body

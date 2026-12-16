@@ -22,8 +22,8 @@ const { TemplateLaunchSheet, accountOutcome } = await import("./TemplateLaunch.t
 after(() => window.happyDOM.close());
 
 const spec = (patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({
-  label: "OpenCode worker", description: "Frontend tasks.", software: "opencode-hm", model: "", effort: "", extraFlags: "--auto",
-  environment: { OPENCODE_DISABLE_FFF: "1" }, secretNames: ["OPENCODE_API_KEY"], seniority: "mid", focus: "frontend",
+  label: "Frontend worker", description: "Frontend tasks.", software: "codex-hm", model: "", effort: "", extraFlags: "--auto",
+  environment: { TOOL_DISABLE_CACHE: "1" }, secretNames: ["GITHUB_TOKEN"], seniority: "mid", focus: "frontend",
   maxConcurrent: 2, enabled: true, ...patch,
 });
 
@@ -38,19 +38,18 @@ type Options = {
   resolution?: AccountSelection;
 };
 
-async function fixture(t: TestContext, native: boolean, options: Options = {}) {
+/** The sheet as the apps show it: only they open it (LaunchSheet), and only they launch. */
+async function fixture(t: TestContext, options: Options = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "template-launch-ui-"));
   const hive = new Hive(path.join(dir, "hive.db"));
   const app = createApp(hive);
   const human = hive.identity.getAgent("human");
   const project = { ...hive.projects.listProjects()[0]!, worktree: "/Users/me/acme" };
   const accounts = (options.accounts ?? []).map(item => hive.accounts.create(human, item));
-  const template = hive.workerTemplates.create(human, project.id, { slug: "opencode",
+  const template = hive.workerTemplates.create(human, project.id, { slug: "frontend",
     spec: spec({ ...options.patch, ...(options.pin ? { accountId: accounts[0]!.id } : {}) }) });
-  let copied = "";
   // Every resolve request the sheet sends, as its body.
   const resolves: unknown[] = [];
-  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copied = text; } } });
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
     if (url === "/api/ui/accounts/resolve") {
@@ -61,8 +60,7 @@ async function fixture(t: TestContext, native: boolean, options: Options = {}) {
   });
   const posted: NativeMessage[] = [];
   const win = window as unknown as { webkit?: unknown };
-  if (native) win.webkit = { messageHandlers: { hivemind: { postMessage: (message: NativeMessage) => { posted.push(structuredClone(message)); } } } };
-  else delete win.webkit;
+  win.webkit = { messageHandlers: { hivemind: { postMessage: (message: NativeMessage) => { posted.push(structuredClone(message)); } } } };
   resetTerminalHub();
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host as unknown as Element);
@@ -88,38 +86,38 @@ hive.db.close(); rmSync(dir, { recursive: true, force: true });
     await settle();
   };
   const button = (label: string) => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.trim() === label);
-  return { hive, host, template, accounts, type, click, button, settle, posted, copied: () => copied, resolves: () => resolves };
+  return { hive, host, template, accounts, type, click, button, settle, posted, resolves: () => resolves };
 }
 
-test("in a browser, Reserve and copy reserves a worker named after the task and copies its ticketed command", async t => {
-  const f = await fixture(t, false);
-  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /claim=hmc_0{48}/, "the preview stands in for the ticket");
-  await f.type("Task", "Settings page");
-  await f.click("Reserve and copy");
-  const [worker] = f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id);
-  assert.ok(worker?.pending);
-  assert.match(worker.name, /-settings-page$/);
-  assert.match(f.copied(), /^cd -- '\/Users\/me\/acme' && OPENCODE_DISABLE_FFF='1' HIVEMIND_ROLE='worker' opencode-hm --auto --prompt '/);
-  assert.match(f.copied(), new RegExp(`the Hivemind worker ${worker.name}, reserved for one task`));
-  assert.match(f.copied(), /claim=hmc_[0-9a-f]{48}/);
-  assert.doesNotMatch(f.copied(), /claim=hmc_0{48}/);
-  assert.match(f.host.textContent!, /Its secrets are passed only when it is started from Hivemind\.app\./);
+test("the preview stands in for the name and the ticket, and only launching is offered", async t => {
+  const f = await fixture(t);
+  const preview = f.host.querySelector(".launch-pre")!.textContent!;
+  assert.match(preview, /^cd -- '\/Users\/me\/acme' && TOOL_DISABLE_CACHE='1' HIVEMIND_ROLE='worker' codex-hm --auto '/);
+  assert.match(preview, /claim=hmc_0{48}/, "the preview stands in for the ticket");
+  assert.deepEqual(Array.from(f.host.querySelectorAll(".launch-footer button")).map(button => button.textContent?.trim()),
+    ["Close", "Start in background", "Open in Terminal"]);
+  assert.deepEqual(f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id), [], "nothing is reserved until Start");
 });
 
-test("in the apps, Start launches the reserved worker in tmux with its template, so the broker adds the secrets", async t => {
-  const f = await fixture(t, true);
+test("Start launches the reserved worker, named after the task, in tmux with its template, so the broker adds the secrets", async t => {
+  const f = await fixture(t);
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
-  await f.type("Task", "api");
+  await f.type("Task", "Settings page");
   await f.click("Start in background");
   const launch = f.posted.find(message => message.type === "terminal-launch");
   assert.ok(launch && "launches" in launch);
   const [worker] = f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id);
+  assert.ok(worker?.pending);
+  assert.match(worker.name, /-settings-page$/);
   const item = launch.launches[0]!;
   assert.equal(item.agent, worker!.name);
   assert.equal(item.template, f.template.id);
-  assert.deepEqual(item.environment, { OPENCODE_DISABLE_FFF: "1" });
+  assert.deepEqual(item.environment, { TOOL_DISABLE_CACHE: "1" });
   assert.equal(item.cwd, "/Users/me/acme");
+  assert.match(item.command, /^HIVEMIND_ROLE='worker' codex-hm --auto '/);
+  assert.match(item.command, new RegExp(`the Hivemind worker ${worker.name}, reserved for one task`));
   assert.match(item.command, /claim=hmc_[0-9a-f]{48}/);
+  assert.doesNotMatch(item.command, /claim=hmc_0{48}/);
   assert.equal(launch.openInTerminal, false);
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-launched", id: launch.id,
     names: [`hm-acme-${worker!.name.toLowerCase()}`], created: [`hm-acme-${worker!.name.toLowerCase()}`], errors: [] } })); });
@@ -127,8 +125,8 @@ test("in the apps, Start launches the reserved worker in tmux with its template,
   assert.match(f.host.textContent!, new RegExp(`Started ${worker!.name}\\.`));
 });
 
-test("in the apps, Start under the template's pinned account attaches it, and the notice says which", async t => {
-  const f = await fixture(t, true, { accounts: [account()], pin: true, patch: { software: "codex", environment: {}, secretNames: [] } });
+test("Start under the template's pinned account attaches it, and the notice says which", async t => {
+  const f = await fixture(t, { accounts: [account()], pin: true, patch: { software: "codex", environment: {}, secretNames: [] } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
   await f.type("Task", "api");
   await f.click("Start in background");
@@ -143,7 +141,7 @@ test("in the apps, Start under the template's pinned account attaches it, and th
 });
 
 test("an exhausted account reserves no worker and says when the first one resets", async t => {
-  const f = await fixture(t, true, { accounts: [account()], pin: true, patch: { software: "codex", environment: {}, secretNames: [] },
+  const f = await fixture(t, { accounts: [account()], pin: true, patch: { software: "codex", environment: {}, secretNames: [] },
     resolution: { kind: "exhausted", earliestReset: Date.now() + 2 * 3_600_000 + 60_000 } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
   await f.type("Task", "api");
@@ -154,12 +152,12 @@ test("an exhausted account reserves no worker and says when the first one resets
   assert.doesNotMatch(f.host.textContent!, /gives up after 30 minutes/, "nothing was reserved, so nothing gives up");
 });
 
-test("in the apps, a variable the account controls disables Start, and Reserve and copy stays open", async t => {
-  const f = await fixture(t, true, { accounts: [account()], patch: { software: "codex", environment: { CODEX_HOME: "/tmp/elsewhere" }, secretNames: [] } });
+test("a variable the account controls disables Start and names the account", async t => {
+  const f = await fixture(t, { accounts: [account()], patch: { software: "codex", environment: { CODEX_HOME: "/tmp/elsewhere" }, secretNames: [] } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
   assert.match(f.host.textContent!, /CODEX_HOME is managed by the account Work; remove it\./);
   assert.equal(f.button("Start in background")!.disabled, true);
-  assert.equal(f.button("Reserve and copy")!.disabled, false);
+  assert.equal(f.button("Open in Terminal")!.disabled, true);
 });
 
 test("each resolved account reads as the launch's line or as the reason it cannot start", () => {

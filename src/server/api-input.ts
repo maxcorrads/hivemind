@@ -7,7 +7,7 @@ import { API_JSON_BYTES, channelInputSchema, cursorSchema, integerArgument,
   joinInputSchema, memberNamesSchema, nameSchema, reactionInputSchema, referenceSchema, sendInputSchema,
   sequenceSchema, validated, waitDurationSchema } from "../shared/api-contract.ts";
 import { assignTaskSchema, taskEventSchema } from "../shared/tasks.ts";
-import { launchModeSchema, requestWorkerSchema, releaseWorkerSchema } from "../shared/worker-orchestration.ts";
+import { requestWorkerSchema, releaseWorkerSchema } from "../shared/worker-orchestration.ts";
 import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, ACCOUNT_POLICIES } from "../shared/accounts.ts";
 import { HiveError } from "../shared/types.ts";
 
@@ -50,11 +50,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/tasks\/[^/]+\/control$/.test(path) && method === "POST") return taskControlSchema;
   if (path === "/api/agent/workers/request" && method === "POST") return requestWorkerSchema;
   if (path === "/api/agent/workers/release" && method === "POST") return releaseWorkerSchema;
-  if (/^\/api\/ui\/agents\/[^/]+\/launch-mode$/.test(path) && method === "PATCH") return z.object({ mode: launchModeSchema }).strict();
   if (/^\/api\/launcher\/[^/]+\/result$/.test(path) && method === "POST") return launcherResult;
-  if (/^\/api\/launcher\/requests\/[^/]+\/approve$/.test(path) && method === "POST")
-    return z.object({ templateId: z.string().uuid().optional() }).strict();
-  if (/^\/api\/launcher\/requests\/[^/]+\/reject$/.test(path) && method === "POST") return empty;
   if (path.endsWith('/api/agent/join')) return join;
   if (/\/channels\/[^/]+\/messages$/.test(path)) return sendInputSchema;
   if (path.endsWith('/channels')) return channelInputSchema;

@@ -107,7 +107,7 @@ export function installLauncherChannel(app: Hono, hive: Hive, secret: Buffer | n
     const command = await new Promise<ReturnType<typeof hive.launcherQueue.next>>((resolve, reject) => {
       let done = false;
       const cleanup = () => { clearTimeout(timer); hive.bus.off("launcher-queue", settle);
-        hive.bus.off("launch-requests", wakeApproval); c.req.raw.signal.removeEventListener("abort", abort); };
+        c.req.raw.signal.removeEventListener("abort", abort); };
       const abort = () => { if (done) return; done = true; cleanup(); resolve(null); };
       const settle = () => {
         if (done) return;
@@ -117,19 +117,16 @@ export function installLauncherChannel(app: Hono, hive: Hive, secret: Buffer | n
           done = true; cleanup(); resolve(next);
         } catch (error) { done = true; cleanup(); reject(error); }
       };
-      const wakeApproval = () => { if (done) return; done = true; cleanup(); resolve(null); };
       const timer = setTimeout(() => {
         done = true; cleanup(); resolve(null);
       }, timeoutMs);
       hive.bus.on("launcher-queue", settle);
-      hive.bus.on("launch-requests", wakeApproval);
       c.req.raw.signal.addEventListener("abort", abort, { once: true });
       if (c.req.raw.signal.aborted) { abort(); return; }
       settle();
     });
     return c.json({ command });
   });
-  app.get("/api/launcher/approvals", c => c.json({ requests: hive.launcherQueue.listPending() }));
   app.get("/api/launcher/accounts", c => c.json({ accounts: hive.accounts.list().accounts.map(toLaunchAccount) }));
   app.post(USAGE_PATH, async c => {
     const { snapshots } = validated(usageInput, await readLimitedJson(c.req.raw, USAGE_BODY));
@@ -147,13 +144,5 @@ export function installLauncherChannel(app: Hono, hive: Hive, secret: Buffer | n
   app.post("/api/launcher/:id/result", async c => {
     hive.launcherQueue.result(c.req.param("id"), await requestJson(c.req.raw) as { status: "launched" | "failed" | "killed"; session?: string; error?: string });
     return c.json({ ok: true });
-  });
-  app.post("/api/launcher/requests/:id/approve", async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json({ request: hive.launcherQueue.approve(hive.identity.getAgent("human"), c.req.param("id"), body.templateId) });
-  });
-  app.post("/api/launcher/requests/:id/reject", async c => {
-    await requestJson(c.req.raw);
-    return c.json({ request: hive.launcherQueue.reject(hive.identity.getAgent("human"), c.req.param("id")) });
   });
 }

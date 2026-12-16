@@ -29,10 +29,10 @@ Required Human review still applies to protected-main PRs even when all checks a
 | 32 (A1) | Per-project worker templates. |
 | 33 (A1) | Pending identity reservations and single-use claim hashes. |
 | 34 (A2) | Launch requests and native launcher command queue. |
-| 35 (A3) | Per-brain launch mode, archived/reserved identity fields and request hashing. |
+| 35 (A3) | Per-brain launch mode (removed later by `drop_launch_approval_and_name_aliases`), archived/reserved identity fields and request hashing. |
 | 36 (A4) | Jobs, job request ledger, task job links and claim/resume launch kind. |
 | 37 (A5) | Task cursor and saved launch lookup indexes; task data unchanged. |
-| 38 (Phase 3) | Identity revisions/overrides, reserved name aliases, lifecycle log and capability editor attribution. |
+| 38 (Phase 3) | Identity revisions/overrides, reserved name aliases (removed later by `drop_launch_approval_and_name_aliases`), lifecycle log and capability editor attribution. |
 | 39 (Bot integration) | Composable Bot grants; convergence with the fork's previously shipped schema 31/32. |
 
 This fork previously used version 32 for Bot grants, while upstream uses it for worker templates.
@@ -66,28 +66,25 @@ mix a database with WAL/SHM files or encryption keys from another snapshot.
 
 These checks require the installed native apps and real hosts; unit/browser fixtures cannot prove them.
 
-- Define a project template with a Keychain secret and a low concurrent cap. A new brain defaults to Approval. Request
-  a worker, receive the Mac native notification and approve/change template/reject from the Mac cards. Reopening shows
-  pending cards.
+- Define a project template with a Keychain secret and a low concurrent cap. Request a worker from a brain: Hivemind
+  Server.app starts it without asking.
 - Repeat the same request ID: one identity/task/launch remains. Test the cap, launch failure, expiry and explicit cleanup
   retry. Restart Server.app around a pending command and verify no duplicate process is launched. Never log secret values.
 - A task-bound worker joins, creates its own worktree/branch and reports progress. Accept/cancel archives it, retains
   task history and closes its native session. Verify fixed workers coexist and receiving mail causes no auto-resume.
 - Soft pause asks for a checkpoint and stops work while retaining the session. Hard pause waits for checkpoint/grace and
-  closes the session. Resume uses the same identity and handoff; a failed/rejected resume remains paused. A saved
+  closes the session. Resume uses the same identity and handoff; a failed resume remains paused. A saved
   checkpoint is a worker report, not proof that later unsaved work survived.
-- Open project/global Tasks on the Mac: job counts, latest checkpoint, approvals, terminal, thread and brain
+- Open project/global Tasks on the Mac: job counts, latest checkpoint, terminal, thread and brain
   DM draft. Byte counters are agent-wide API response bytes since server start, not model tokens or per-task usage.
 - With queued mail, stop host wait/action progress while heartbeats continue: after the stall window the UI must show a
   stall hint. This verifies visibility; it does not fix or qualify an external host's MCP timeout behavior (#258).
 
 - Open an agent panel: confirm inbox/receipts, activity age, checkpoint, byte counters, template settings source and
-  lifecycle history. Rename a fixed agent; its old name resumes the same identity, new mentions use the new name and
-  historical messages retain their original text. Change focus/seniority and verify stale launch settings do not reset
+  lifecycle history. Change focus/seniority and verify stale launch settings do not reset
   them.
 - Resume a fixed agent with explicit host settings; Stop only a broker-verified session. Review Remove's task impact,
-  including jobs losing a reviewer, and test optional Stop failure separately from removal. Native labels may retain a
-  former name until recreated.
+  including jobs losing a reviewer, and test optional Stop failure separately from removal.
 
 - Update each Codex profile's MCP `env_vars` to include `HIVEMIND_ROLE` alongside `HIVEMIND_TMUX_SESSION` (the generated
   `mcp-config --codex` block shows both). Generated launches set the role; a manual configuration may omit it and retain

@@ -3,7 +3,7 @@
 A worker template is a worker Human allows the brains of one project to launch: the agent CLI and how to run it, plus
 what a brain needs to pick it. Templates are the first step of brain-launched, task-bound workers; see the
 [roadmap](agent-management-roadmap.md). Human edits templates; brains request task-bound workers through the durable
-launcher queue. Hivemind Server.app executes approved launches with the template secrets.
+launcher queue. Hivemind Server.app executes the queued launches with the template secrets.
 
 ## Editor
 
@@ -22,11 +22,11 @@ when the preview builds and the environment variables are valid; the server's re
 | `slug` | 1–32 lowercase letters, digits and `-`, starting with a letter or digit; unique in the project |
 | `label` | 1–80 characters, shown to Human and brains |
 | `description` | 1–500 characters: when a brain should use this worker |
-| `software` | The agent command, as in the Launch sheet (`codex2`, `opencode-hm`, `claude`…): one command, no shell metacharacters |
+| `software` | The agent command, as in the Launch sheet (`codex`, `codex2`, `claude`…): one command, no shell metacharacters. OpenCode is refused: it is no longer supported |
 | `model`, `effort` | As in the Launch sheet; empty for the CLI's default. `effort` is one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent` (`ultra` and `persistent` only for Codex, on the models that take them) |
 | `extraFlags` | CLI flags, at most 1,000 characters, no shell metacharacters |
 | `environment` | Non-secret environment variables, with the [launch environment](terminal-broker.md#launch-environment) rules |
-| `secretNames` | Up to 8 names of secret environment variables (for example `OPENCODE_API_KEY`); never the values |
+| `secretNames` | Up to 8 names of secret environment variables (for example `GITHUB_TOKEN`); never the values |
 | `seniority`, `focus` | The worker's seniority (`junior`, `mid`, `senior`) and an optional focus label (at most 80 characters) |
 | `maxConcurrent` | How many workers of this template may run at once, 1–8 |
 | `enabled` | Whether brains may use it |
@@ -34,6 +34,8 @@ when the preview builds and the environment variables are valid; the server's re
 | `hostId` | Optional: the [remote host](remote-hosts.md#launch) its workers run on, a host id from Hivemind Server.app's catalog. Missing or `null` is this Mac, as before hosts. A new pick must be in the catalog (`hostId: the host does not exist`); a template keeps the host it has when that host is gone, and its launches then wait for it |
 
 A template is checked with the same launch builder the Launch sheet uses, so any template that saves can be launched.
+A template saved for OpenCode, which Hivemind no longer supports, is kept but turned off by the upgrade: the list says
+why, and it saves and can be turned on again once another Software is chosen.
 Every edit bumps its `revision`; edits and deletions must name the revision they started from. A project has at most
 32 templates. Deleting a project deletes its templates.
 
@@ -41,10 +43,10 @@ Every edit bumps its `revision`; edits and deletions must name the revision they
 
 **Launch agent → From a template…** starts a worker for one task (roadmap Phase A1; brains get the same in Phase A3):
 choose the project, an enabled template, a short **Task** name and the workspace path. The preview shows the command
-with a stand-in for the ticket. **Start** (the apps) reserves the worker ([Reserved workers](identity-lifecycle.md#reserved-workers)),
+with a stand-in for the ticket. **Start** reserves the worker ([Reserved workers](identity-lifecycle.md#reserved-workers)),
 named after the task, and starts it in its own tmux session with the template's environment variables and its id, so
-Hivemind Server adds the template's secrets from its Keychain to the launch file. **Reserve and copy** reserves it and
-copies the command for a terminal; secrets are then not passed. The launch prompt joins with `claim=<ticket>` and tells
+Hivemind Server adds the template's secrets from its Keychain to the launch file. Like Launch agent, the sheet exists
+only in the apps. The launch prompt joins with `claim=<ticket>` and tells
 the worker to create its own git worktree and branch when its task arrives. A template at its `maxConcurrent` limit
 cannot be launched; a reserved worker whose launch fails gives up after 30 minutes.
 
@@ -53,15 +55,15 @@ Software is exactly `codex` or `claude` follows that driver's policy when it has
 does. **Start** and **Open in Terminal** choose the account before they reserve the worker, so a launch that cannot take
 one reserves nothing and the sheet says why: the pinned account was removed or every account is used up. A variable or
 secret name of the template that the account manages disables both and shows the conflict. A pin wins even when its
-account is used up: the worker starts and, on the Mac, the sheet shows the account's warning. **Reserve and copy**
-copies the command with no account. A brain's approved request chooses its account the same way; if none can take it,
+account is used up: the worker starts and, on the Mac, the sheet shows the account's warning. A brain's request
+chooses its account the same way; if none can take it,
 the request stays queued and is tried again on each poll, so it starts once the first reset has passed. See
 [Choosing an account](accounts.md#choosing-an-account).
 
 A template with a **Host** (`hostId`, shown only once Hivemind Server has a host) starts every worker on that host:
 **From a template…** sends the launch there with the host's MCP, and refuses while the host is offline. A brain's
 request records the host it was made for (`launch_requests.host_id`, migration 45) and waits, queued, while that host
-is offline, without holding up launches for this Mac or other hosts; its approval card says so. A resume goes back to
+is offline, without holding up launches for this Mac or other hosts (`hostWaiting` on the request). A resume goes back to
 the host the worker last ran on. See [Launch](remote-hosts.md#launch).
 
 "Used up" comes from the account's stored usage, which the Accounts sheet shows too ([Usage](accounts.md#usage)): an
@@ -78,7 +80,7 @@ write-only field to set or replace it and **Remove**. The value goes from the pa
 Server.app's terminal broker (`secrets.set`, see [Template secrets](terminal-broker.md#template-secrets)), which keeps it
 in the login Keychain as a generic password: service `<Hivemind Server bundle id>.template-secrets`, account
 `<template id>/<NAME>`. Nothing ever reads a value back: the broker answers with names only, and a value will leave
-the app only in a launch's private file ([Launch secrets](terminal-broker.md#launch-secrets)) when brains launch
+the app only in a launch's private file ([Launch file](terminal-broker.md#launch-file)) when brains launch
 workers (Phase A2). A browser has no bridge, so it says to use the apps. Deleting a template in the apps also deletes
 its secrets from the Keychain. A validation error names the field and the reason, never a value.
 
@@ -97,10 +99,11 @@ its secrets from the Keychain. A validation error names the field and the reason
 `:project` is the project's slug or id. A stale revision answers `409`, a taken slug `409`, the 33rd template `429`.
 Each committed change publishes a `worker-templates` realtime event with the `projectId`.
 
-## Brain requests and launch mode
+## Brain requests
 
-A brain starts in **Approval** mode. Human changes it to **Auto** or back to **Approval** in the brain's roster menu;
-`whoami` reports the saved mode. Changing mode affects subsequent requests, not requests already awaiting approval.
+Every brain launches workers automatically: a request is queued for Hivemind Server.app at once, with no approval
+step. Human decides what a brain may launch through the templates themselves: which exist, which are enabled and how
+many workers each may run at once.
 
 `worker_templates` returns enabled templates in the brain's project, with their per-template capacity.
 `request_worker` takes a UUID `requestId`, a template slug or id, a task contract and an optional task `slug`. It atomically
@@ -109,10 +112,10 @@ result; reusing it with another payload fails. Without a slug the name derives f
 creates its own worktree and branch before working. For an existing cancelled task, or one whose previous worker is no
 longer available, pass `taskId` and `expectedRevision` together. Only its assigning brain can replace the worker.
 
-Human reviews pending requests in For you in the Mac app, where the template can be changed before approval.
-The native approval transport is required; a browser shows the request but cannot approve it. Capacity is checked again
-at approval. Launch outcomes appear in the task history. See [Terminal broker](terminal-broker.md) for the signed queue,
-crash recovery and notification limits.
+A template at its `maxConcurrent` limit refuses the request. The queue holds to the same limit when it starts a
+launch: one that was queued within a higher limit, before Human lowered it, stays queued until a worker of the
+template leaves, or expires with its reservation, without holding up the launches behind it. Launch outcomes appear
+in the task history. See [Terminal broker](terminal-broker.md) for the signed queue and crash recovery.
 
 Task acceptance and Human cancellation automatically close and archive task-bound workers.
 See [Jobs and task control](task-orchestration.md) for grouping, pause and resume.

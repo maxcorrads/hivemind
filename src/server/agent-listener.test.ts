@@ -141,10 +141,9 @@ test("every Human, launcher, UI and WebSocket route answers 404 on the agent lis
   const humanRoutes: Array<[string, string, Record<string, string>]> = [
     ["GET", "/api/ui/snapshot", { cookie, "x-hivemind-human": secret }],
     ["GET", "/api/ui/accounts", { cookie, "x-hivemind-human": secret }],
-    ["GET", "/api/ui/launch-requests", { cookie, "x-hivemind-human": secret }],
     ["GET", "/api/ui/read-state", { cookie, "x-hivemind-human": secret }],
     ["GET", "/api/health/instance?nonce=" + nonce, {}],
-    ["GET", "/api/launcher/approvals", launcher("GET", "/api/launcher/approvals")],
+    ["GET", "/api/launcher/next?timeoutMs=0", launcher("GET", "/api/launcher/next?timeoutMs=0")],
     ["GET", "/api/launcher/accounts", launcher("GET", "/api/launcher/accounts")],
   ];
   for (const [method, target, headers] of humanRoutes) {

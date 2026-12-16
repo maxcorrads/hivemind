@@ -71,7 +71,6 @@ export async function startMcp() {
     const next = joins.catch(() => undefined).then(work); joins = next; return next;
   };
   let joinedName: string | undefined;
-  const joinedNames = new Set<string>();
   let inboxId = randomUUID();
   let inboxReady: Promise<{ sessionId: string }> | undefined;
   let waitView = createWaitView();
@@ -138,16 +137,8 @@ export async function startMcp() {
         throw new Error(`This MCP process is configured for ${toolRole}; join with role=${toolRole} or start another MCP process`);
       if (joinedName && claim)
         throw new Error("This process already has an identity; start a new MCP process to replace it");
-      if (joinedName && resume && !joinedNames.has(resume.toLowerCase())) {
-        // Human may have renamed this identity while its MCP process kept running.
-        // Verify the current token before accepting a new name: a stale token must
-        // not turn this process into another identity through name-based resume.
-        const me = await agentRequest<{ you: { name: string } }>("GET", "/api/agent/me", undefined, token());
-        if (me.you.name.toLowerCase() !== resume.toLowerCase())
-          throw new Error("This process already has an identity; start a new MCP process to replace it");
-        joinedName = me.you.name;
-        joinedNames.add(joinedName.toLowerCase());
-      }
+      if (joinedName && resume && resume.toLowerCase() !== joinedName.toLowerCase())
+        throw new Error("This process already has an identity; start a new MCP process to replace it");
       // The session key lives only in this process; resuming by name needs nothing stored.
       const auth = sessionToken;
       const result = await agentRequest<{
@@ -175,7 +166,6 @@ export async function startMcp() {
       if (sessionToken !== result.token) { inboxId = randomUUID(); inboxReady = undefined; waitView = createWaitView(); hookView = createWaitView(); }
       sessionToken = result.token;
       joinedName = result.agent.name;
-      joinedNames.add(joinedName.toLowerCase());
       ensureHeartbeat();
       startIdleServer();
       return text({
@@ -194,7 +184,6 @@ export async function startMcp() {
   server.registerTool("whoami", { ...declared("whoami"), inputSchema: { orders: z.boolean().optional() } }, async ({ orders }) => {
     const me = await agentRequest<{ you: { name: string } }>("GET", `/api/agent/me${orders ? "?orders=1" : ""}`, undefined, token());
     joinedName = me.you.name;
-    joinedNames.add(joinedName.toLowerCase());
     return text(me);
   });
 

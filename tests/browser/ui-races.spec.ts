@@ -390,7 +390,6 @@ async function installSnapshot(page: Page, current: () => Snapshot) {
   await page.route("**/api/ui/snapshot", async route => fulfillJson(route, reads()));
   await page.route("**/api/ui/read-state", async route => fulfillJson(route, reads()));
   await page.route("**/api/ui/nav-status", async route => fulfillJson(route, { agentWork: {} }));
-  await page.route("**/api/ui/launch-requests", route => fulfillJson(route, { requests: [] }));
   await page.route("**/api/ui/read", async route => {
     const receipt = route.request().postDataJSON() as { messageSeqs: number[] };
     harness.receipts.push(receipt.messageSeqs);
@@ -1535,7 +1534,7 @@ test("agent roster stays readable in a narrow sidebar and keeps actions scoped",
     }
   }
   await page.route("**/api/ui/agents/worker/overview", route => fulfillJson(route, {
-    agent: snap.agents.find(item => item.id === "worker"), identityRevision: 1, resumeAliases: [],
+    agent: snap.agents.find(item => item.id === "worker"), identityRevision: 1,
     profile: { type: "fixed" }, work: null, currentTask: null, inbox: snap.inbox!.worker,
     traffic: null, lifecycle: [],
   }));
@@ -1572,14 +1571,7 @@ test("settings stay inside the viewport and backdrop dismissal requires a comple
   await installSnapshot(page, () => snap);
   await installSocketHarness(page);
   await installMessages(page, async route => fulfillJson(route, payload(a, [])));
-  await page.route("**/api/ui/launch-context?*", route => fulfillJson(route, {
-    project: { id: alpha.id, slug: alpha.slug },
-    hivemindMcp: { command: "hivemind", args: ["mcp"], env: {} },
-  }));
-  // The Launch sheet loads the account catalog for its account picker (docs/accounts.md).
-  await page.route("**/api/ui/accounts", route => fulfillJson(route, {
-    accounts: [], policies: { codex: "sequential", claude: "sequential" }, usage: [],
-  }));
+  // In a browser the Launch sheet loads nothing: it only says that launching needs the macOS app.
   await page.setViewportSize({ width: 1180, height: 700 });
   await page.goto("/#/c/a");
   for (const title of ["Launch agent"]) {

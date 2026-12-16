@@ -10,7 +10,6 @@ import HivemindKit
 final class TerminalBrokerService {
   let paths: HivemindPaths
   var onChange: (@MainActor () -> Void)?
-  var launcherDecision: (@MainActor (String, TemplateID?, Bool) async -> Result<Void, BrokerProtocolError>)?
   /// The remote hosts the broker launches on and lists (docs/remote-hosts.md#launch): HostsService, set before start.
   var remoteHosts: (any BrokerRemoteHosts)?
 
@@ -67,12 +66,6 @@ final class TerminalBrokerService {
         accountIdentity: LocalAccountIdentity(codex: CodexAppServerProbe()),
         log: { log.append($0) }))
     broker.onChange = { [weak self] in self?.onChange?() }
-    broker.launcherDecision = { [weak self] requestId, templateId, approve in
-      guard let handler = self?.launcherDecision else {
-        return .failure(.init(.internal, "launcher approval is unavailable"))
-      }
-      return await handler(requestId, templateId, approve)
-    }
     self.broker = broker
     self.listener = listener
     broker.start()

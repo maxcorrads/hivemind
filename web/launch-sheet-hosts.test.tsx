@@ -104,9 +104,10 @@ test("with no host the sheet has no Host field and launches on this Mac exactly 
   assert.ok(!launch.launches[0]!.command.includes("Hivemind/remote"), "this Mac's MCP");
 });
 
-test("in a browser there is no Host field even with hosts: only the apps launch on a host", async t => {
+test("in a browser there is no Host field even with hosts: only the apps launch", async t => {
   const f = await fixture(t, false, [buildMac]);
   assert.equal(f.labelled("Host"), undefined);
+  assert.match(f.host.textContent!, /Launching needs the Hivemind macOS app\./);
 });
 
 test("the Host field offers this Mac and each host, and a launch on a host carries it with that host's MCP", async t => {

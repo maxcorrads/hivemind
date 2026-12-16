@@ -142,13 +142,9 @@ public struct BrokerLaunch: Equatable, Sendable {
   /// keeps that session on "Resume same employees". Only a hint: the broker
   /// never creates a session under a name the client picked.
   public let session: SessionName?
-  /// Secret environment variables for the agent, passed through a private
-  /// file and never argv (LaunchSecretStore; docs/terminal-broker.md#launch-secrets).
+  /// The sheet's Environment variables, passed through a private file and
+  /// never argv (LaunchSecretStore; docs/terminal-broker.md#launch-environment).
   /// A launch that reuses a running session starts nothing, so they are ignored.
-  public let secrets: LaunchSecrets?
-  /// The sheet's Environment variables, passed like `secrets` in the same
-  /// file (docs/terminal-broker.md#launch-environment), and ignored the same
-  /// way by a launch that reuses a running session.
   public let environment: LaunchEnvironment?
   /// The worker template this launch starts: the broker adds the template's
   /// secrets from its vault to the launch file (docs/terminal-broker.md#template-secrets).
@@ -163,16 +159,16 @@ public struct BrokerLaunch: Equatable, Sendable {
 
   public init(
     project: String, agent: String?, title: String, cwd: String, command: String, session: SessionName? = nil,
-    secrets: LaunchSecrets? = nil, environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
+    environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
     host: String? = nil
   ) throws(BrokerProtocolError) {
-    try self.init(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session, secrets: secrets,
+    try self.init(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
                   environment: environment, template: template, account: account, host: host, field: "launch")
   }
 
   init(
     project: String, agent: String?, title: String, cwd: String, command: String, session: SessionName?,
-    secrets: LaunchSecrets? = nil, environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
+    environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
     host: String? = nil, field: String
   ) throws(BrokerProtocolError) {
     guard Self.isProjectSlug(project) else {
@@ -204,15 +200,14 @@ public struct BrokerLaunch: Equatable, Sendable {
     self.cwd = cwd
     self.command = command
     self.session = session
-    self.secrets = secrets
     self.environment = environment
     self.template = template
     self.account = account
     self.host = host
   }
 
-  /// Whether the session gets a launch file: any secret or variable, or a template whose secrets may be kept.
-  public var handsVariables: Bool { secrets != nil || environment != nil || template != nil }
+  /// Whether the session gets a launch file: any variable, or a template whose secrets may be kept.
+  public var handsVariables: Bool { environment != nil || template != nil }
 
   public static func isProjectSlug(_ value: String) -> Bool {
     let bytes = Array(value.utf8)
@@ -326,8 +321,6 @@ public enum BrokerRequest: Equatable, Sendable {
   case secretsSet(template: TemplateID, name: String, value: TemplateSecretValue)
   /// Delete one template secret, or all of them when `name` is nil; answered with `secrets`.
   case secretsDelete(template: TemplateID, name: String?)
-  case launcherApprove(requestId: String, templateId: TemplateID?)
-  case launcherReject(requestId: String)
   /// The Accounts sheet's Prepare (docs/accounts.md): build the account's
   /// directory before its login, paths as stored; answered with `account.prepared`.
   /// With `host`, on that remote host (docs/remote-hosts.md#accounts).
@@ -351,8 +344,6 @@ public enum BrokerRequest: Equatable, Sendable {
     case .secretsList: "secrets.list"
     case .secretsSet: "secrets.set"
     case .secretsDelete: "secrets.delete"
-    case .launcherApprove: "launcher.approve"
-    case .launcherReject: "launcher.reject"
     case .accountPrepare: "account.prepare"
     case .conversationsFind: "conversations.find"
     }
@@ -388,8 +379,8 @@ public struct BrokerRequestFrame: Equatable, Sendable {
 extension BrokerRequestFrame: Codable {
   private enum Key: String, CodingKey {
     case type, id, version, token, client, launches, session, cols, rows, stream, data
-    case project, agent, title, cwd, command, secrets, environment
-    case template, account, name, value, requestId, templateId, host, agents
+    case project, agent, title, cwd, command, environment
+    case template, account, name, value, host, agents
   }
 
   public init(from decoder: any Decoder) throws {
@@ -434,7 +425,6 @@ extension BrokerRequestFrame: Codable {
           cwd: BrokerCoding.string(item, .cwd, field: "\(field).cwd"),
           command: BrokerCoding.string(item, .command, field: "\(field).command"),
           session: BrokerCoding.optionalSession(item, .session, field: "\(field).session"),
-          secrets: BrokerCoding.optionalSecrets(item, .secrets, field: "\(field).secrets"),
           environment: BrokerCoding.optionalEnvironment(item, .environment, field: "\(field).environment"),
           template: BrokerCoding.optionalTemplate(item, .template, field: "\(field).template"),
           account: BrokerCoding.optionalAccount(item, .account, field: "\(field).account"),
@@ -470,14 +460,6 @@ extension BrokerRequestFrame: Codable {
     case "secrets.delete":
       let template = try BrokerCoding.template(c, .template)
       request = .secretsDelete(template: template, name: try BrokerCoding.optionalSecretName(c, .name))
-    case "launcher.approve", "launcher.reject":
-      let requestId = try BrokerCoding.string(c, .requestId)
-      guard UUID(uuidString: requestId) != nil else { throw BrokerProtocolError.invalid("requestId", "must be a UUID") }
-      if type == "launcher.approve" {
-        request = .launcherApprove(requestId: requestId, templateId: try BrokerCoding.optionalTemplate(c, .templateId, field: "templateId"))
-      } else {
-        request = .launcherReject(requestId: requestId)
-      }
     case "account.prepare":
       guard let account = try BrokerCoding.optionalAccount(c, .account, field: "account") else {
         throw BrokerProtocolError.invalid("account", "is missing")
@@ -521,7 +503,6 @@ extension BrokerRequestFrame: Codable {
         try item.encode(launch.cwd, forKey: .cwd)
         try item.encode(launch.command, forKey: .command)
         try item.encodeIfPresent(launch.session, forKey: .session)
-        try item.encodeIfPresent(launch.secrets?.dictionary, forKey: .secrets)
         try item.encodeIfPresent(launch.environment?.dictionary, forKey: .environment)
         try item.encodeIfPresent(launch.template?.rawValue, forKey: .template)
         try item.encodeIfPresent(launch.account, forKey: .account)
@@ -551,11 +532,6 @@ extension BrokerRequestFrame: Codable {
     case .secretsDelete(let template, let name):
       try c.encode(template.rawValue, forKey: .template)
       try c.encodeIfPresent(name, forKey: .name)
-    case .launcherApprove(let requestId, let templateId):
-      try c.encode(requestId, forKey: .requestId)
-      try c.encodeIfPresent(templateId?.rawValue, forKey: .templateId)
-    case .launcherReject(let requestId):
-      try c.encode(requestId, forKey: .requestId)
     case .accountPrepare(let account, let host):
       try c.encode(account, forKey: .account)
       try c.encodeIfPresent(host, forKey: .host)
@@ -591,7 +567,6 @@ public enum BrokerEvent: Equatable, Sendable {
   case attachCommand(session: SessionName, command: String)
   /// The template's secret names after a secrets.list, .set or .delete, sorted. Never a value.
   case secrets(template: TemplateID, names: [String])
-  case launcherDecided(requestId: String, action: String)
   /// The answer to `account.prepare`: `ok` (no `error`) and `loggedIn` on the
   /// wire, `error` naming the fix when the account is not ready.
   case accountPrepared(AccountPreparation)
@@ -611,7 +586,6 @@ public enum BrokerEvent: Equatable, Sendable {
     case .killed: "killed"
     case .attachCommand: "attach.command"
     case .secrets: "secrets"
-    case .launcherDecided: "launcher.decided"
     case .accountPrepared: "account.prepared"
     case .conversations: "conversations"
     case .error: "error"
@@ -649,7 +623,7 @@ public struct BrokerEventFrame: Equatable, Sendable {
 extension BrokerEventFrame: Codable {
   private enum Key: String, CodingKey {
     case type, id, version, tmuxPath, items, names, created, errors, stream, session, data, status, code, message
-    case template, requestId, action, ok, loggedIn, error, command, conversations
+    case template, ok, loggedIn, error, command, conversations
   }
 
   public init(from decoder: any Decoder) throws {
@@ -698,13 +672,6 @@ extension BrokerEventFrame: Codable {
         throw BrokerProtocolError.invalid("names", "must be up to \(TemplateSecrets.maxNames) secret names")
       }
       event = .secrets(template: template, names: names)
-    case "launcher.decided":
-      let requestId = try BrokerCoding.string(c, .requestId)
-      let action = try BrokerCoding.string(c, .action)
-      guard UUID(uuidString: requestId) != nil, action == "approve" || action == "reject" else {
-        throw BrokerProtocolError.invalid("launcher.decided", "invalid decision")
-      }
-      event = .launcherDecided(requestId: requestId, action: action)
     case "account.prepared":
       let ok: Bool
       let loggedIn: Bool
@@ -769,9 +736,6 @@ extension BrokerEventFrame: Codable {
     case .secrets(let template, let names):
       try c.encode(template.rawValue, forKey: .template)
       try c.encode(names, forKey: .names)
-    case .launcherDecided(let requestId, let action):
-      try c.encode(requestId, forKey: .requestId)
-      try c.encode(action, forKey: .action)
     case .accountPrepared(let preparation):
       try c.encode(preparation.ok, forKey: .ok)
       try c.encode(preparation.loggedIn, forKey: .loggedIn)
@@ -911,17 +875,6 @@ enum BrokerCoding {
     guard let value = try optionalString(c, key, field: field) else { return nil }
     guard let name = SessionName(value) else { throw .invalid(field, "must match \(SessionName.pattern)") }
     return name
-  }
-
-  /// Missing or null: nil. Anything else must be an object of allowlisted
-  /// names to valid values (LaunchSecrets); no error ever quotes a value.
-  static func optionalSecrets<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K, field: String) throws(BrokerProtocolError) -> LaunchSecrets? {
-    let values: [String: String]?
-    do { values = try c.decodeIfPresent([String: String].self, forKey: key) } catch {
-      throw .invalid(field, "must be an object of strings")
-    }
-    guard let values else { return nil }
-    return try LaunchSecrets(values, field: field)
   }
 
   /// Missing or null: nil. Anything else must be an object of strings that

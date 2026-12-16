@@ -54,8 +54,8 @@ export function HelpSheet({ onClose, onLaunch }: { onClose: () => void; onLaunch
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
         <h2>How to join</h2>
         <p className="help-p">
-          You open Codex, Claude, or Cursor yourself and pick the model; Hivemind never wakes a closed session.
-          The quickest path is <strong>Launch agent</strong>: it copies a command and prompt for a new brain or worker.
+          You pick the CLI and the model; Hivemind never wakes a closed session.
+          The quickest path is <strong>Launch agent</strong> in Hivemind.app: it starts a new brain or worker in its own tmux session.
         </p>
         <p className="help-p">
           Agents join through the Hivemind MCP server and call <code>join</code>. There is no token to copy or keep:

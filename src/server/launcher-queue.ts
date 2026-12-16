@@ -10,10 +10,11 @@ import type { HostCatalog } from "./host-catalog.ts";
 import type { Core } from "./services/ports.ts";
 import { LauncherQueueCipher } from "./launcher-queue-crypto.ts";
 
-type RequestState = "awaiting_approval" | "approved" | "launching" | "launched" | "failed" | "rejected" | "cancelled" | "expired";
+/** A request starts `approved`: queued for Hivemind Server.app, which launches it without asking Human. */
+type RequestState = "approved" | "launching" | "launched" | "failed" | "cancelled" | "expired";
 type RequestRow = { id: string; project_id: string; brain_id: string; template_id: string | null; template_snapshot: string; task_id: string | null;
   job_id: string | null; agent_id: string; ticket_hash: string; state: RequestState; reason: string | null;
-  requested_at: number; decided_by: string | null; decided_at: number | null; session: string | null; error: string | null;
+  requested_at: number; session: string | null; error: string | null;
   launch_kind: "claim" | "resume"; host_id: string | null };
 type CommandRow = { id: string; request_id: string | null; kind: "launch" | "kill";
   state: "queued" | "dispatched" | "done" | "failed" | "cancelled"; payload: string;
@@ -22,8 +23,7 @@ type CommandRow = { id: string; request_id: string | null; kind: "launch" | "kil
 export type LaunchRequestView = { id: string; projectId: string; brainId: string; templateId: string; templateLabel: string;
   taskId: string | null; jobId: string | null; agentId: string; state: RequestState; reason: string | null;
   launchKind: "claim" | "resume";
-  requestedAt: number; decidedBy: string | null; decidedAt: number | null; session: string | null;
-  error: string | null; capBlocked: boolean;
+  requestedAt: number; session: string | null; error: string | null;
   /** The remote host the worker runs on (docs/remote-hosts.md#launch), null for this Mac; `hostWaiting` while it cannot take the launch. */
   hostId: string | null; hostWaiting: boolean };
 /**
@@ -36,16 +36,15 @@ export type LauncherCommand = { id: string; kind: "launch"; requestId: string; t
 
 export type LauncherQueueDeps = Core & { readonly home: string;
   readonly identity: { getAgent(id: string): Agent; archiveTaskWorker(agentId: string): Agent; suspendSession(agentId: string): Agent;
-    templateWorkerCount(templateId: string): number;
-    retargetReservation(actor: Agent, agentId: string, template: WorkerTemplate): Agent };
+    templateWorkerCount(templateId: string): number; templateWorkersStarted(templateId: string): number };
   readonly projects: { getProject(id: string): Project };
   readonly workerTemplates: { get(id: string): WorkerTemplate };
   readonly accounts: Pick<AccountStore, "resolve">;
   readonly hosts: Pick<HostCatalog, "get">;
   readonly lifecycle: { expireReservation(agentId: string): void };
   readonly tasks: { get(actor: Agent, taskId: string): { workerId: string; jobId?: string | null };
-    launchOutcome(taskId: string, requestId: string, workerId: string, state: "launched" | "failed" | "rejected" | "expired"): void;
-    resumeOutcome(taskId: string, requestId: string, workerId: string, state: "launched" | "failed" | "rejected" | "expired"): void;
+    launchOutcome(taskId: string, requestId: string, workerId: string, state: "launched" | "failed" | "expired"): void;
+    resumeOutcome(taskId: string, requestId: string, workerId: string, state: "launched" | "failed" | "expired"): void;
     hardStopCompleted(taskId: string, workerId: string): void;
     canLaunchResume(taskId: string, workerId: string, requestId: string): boolean } };
 
@@ -88,15 +87,12 @@ export class LauncherQueue {
 
   private view(row: RequestRow): LaunchRequestView {
     const snapshot = JSON.parse(row.template_snapshot) as { id: string; label: string };
-    const capBlocked = row.state === "awaiting_approval" && row.template_id !== null &&
-      (() => { const cap = this.capacity(row.template_id!); return cap.used >= cap.max; })();
     return { id: row.id, projectId: row.project_id, brainId: row.brain_id, templateId: row.template_id ?? snapshot.id,
       templateLabel: snapshot.label,
       taskId: row.task_id, jobId: row.job_id, agentId: row.agent_id, state: row.state, reason: row.reason,
       launchKind: row.launch_kind,
-      requestedAt: row.requested_at, decidedBy: row.decided_by, decidedAt: row.decided_at, session: row.session,
-      error: row.error, capBlocked, hostId: row.host_id,
-      hostWaiting: (row.state === "awaiting_approval" || row.state === "approved") && !this.hostReady(row.host_id) };
+      requestedAt: row.requested_at, session: row.session, error: row.error, hostId: row.host_id,
+      hostWaiting: row.state === "approved" && !this.hostReady(row.host_id) };
   }
 
   /** This Mac always can; a remote host only while Server.app reports it online (docs/remote-hosts.md#launch). */
@@ -127,14 +123,9 @@ export class LauncherQueue {
       .map(row => this.view(row));
   }
 
-  listPending(): LaunchRequestView[] {
-    return (this.db.prepare("SELECT * FROM launch_requests WHERE state = 'awaiting_approval' ORDER BY requested_at, id").all() as RequestRow[])
-      .map(row => this.view(row));
-  }
-
-  /** Align approval cards with the identity reservation sweep; cancelled dispatches get a compensating kill. */
+  /** Align queued requests with the identity reservation sweep; cancelled dispatches get a compensating kill. */
   sweepExpired(at = Date.now()): void {
-    const rows = this.db.prepare("SELECT * FROM launch_requests WHERE state IN ('awaiting_approval','approved','launching')")
+    const rows = this.db.prepare("SELECT * FROM launch_requests WHERE state IN ('approved','launching')")
       .all() as RequestRow[];
     for (const row of rows) {
       const agent = this.deps.identity.getAgent(row.agent_id);
@@ -155,7 +146,7 @@ export class LauncherQueue {
 
   /** Called within A3's reserve + task transaction. Request ID makes a retry return the original intent. */
   create(input: { requestId: string; brain: Agent; template: WorkerTemplate; agent: Agent; ticket: string;
-    taskId?: string | null; jobId?: string | null; reason?: string | null; approval: boolean }): LaunchRequestView {
+    taskId?: string | null; jobId?: string | null; reason?: string | null }): LaunchRequestView {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(input.requestId))
       throw new HiveError(400, "requestId must be a UUID");
     if (input.brain.role !== "brain" && input.brain.role !== "human") throw new HiveError(403, "Only a brain or Human requests a launch");
@@ -180,18 +171,15 @@ export class LauncherQueue {
           throw new HiveError(409, "requestId belongs to another launch");
         return this.view(existing);
       }
-      const state = input.approval ? "awaiting_approval" : "approved";
-      if (!input.approval) {
-        const cap = this.capacity(input.template.id);
-        // The caller has already reserved this worker, so the requested slot is included in used.
-        if (cap.used > cap.max) throw new HiveError(409, "Worker template is at its concurrent instance cap");
-      }
+      const cap = this.capacity(input.template.id);
+      // The caller has already reserved this worker, so the requested slot is included in used.
+      if (cap.used > cap.max) throw new HiveError(409, "Worker template is at its concurrent instance cap");
       const at = Date.now(), hash = createHash("sha256").update(input.ticket).digest("hex");
       this.db.prepare(`INSERT INTO launch_requests (id, project_id, brain_id, template_id, template_snapshot, task_id, job_id, agent_id,
-        ticket_hash, state, reason, requested_at, host_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        ticket_hash, state, reason, requested_at, host_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?)`).run(
         input.requestId, input.template.projectId, input.brain.id, input.template.id,
         JSON.stringify({ id: input.template.id, label: input.template.spec.label }), input.taskId ?? null,
-        input.jobId ?? null, input.agent.id, hash, state, input.reason ?? null, at, input.template.spec.hostId ?? null);
+        input.jobId ?? null, input.agent.id, hash, input.reason ?? null, at, input.template.spec.hostId ?? null);
       // The ticket is escrowed with a private per-home key, then scrubbed when the command settles.
       this.db.prepare("INSERT INTO launcher_commands (id, request_id, kind, state, payload, created_at, updated_at) VALUES (?, ?, 'launch', 'queued', ?, ?, ?)")
         .run(randomUUID(), input.requestId, this.cipher.seal({ ticket: input.ticket }), at, at);
@@ -201,7 +189,7 @@ export class LauncherQueue {
   }
 
   /** Relaunches one hard-paused identity only after its prior native session is confirmed closed. */
-  createResume(input: { requestId: string; brain: Agent; taskId: string; agent: Agent; approval: boolean }): LaunchRequestView {
+  createResume(input: { requestId: string; brain: Agent; taskId: string; agent: Agent }): LaunchRequestView {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(input.requestId))
       throw new HiveError(400, "requestId must be a UUID");
     if (input.brain.role !== "brain" || input.brain.projectId !== input.agent.projectId ||
@@ -222,8 +210,7 @@ export class LauncherQueue {
         AND NOT EXISTS (SELECT 1 FROM launcher_commands k WHERE k.request_id=r.id AND k.kind='kill' AND k.state='done') LIMIT 1`)
         .get(input.agent.id);
       if (unsafe) throw new HiveError(409, "Previous worker session is not confirmed closed");
-      const state = input.approval ? "awaiting_approval" : "approved";
-      if (!input.approval && this.capacity(template.id).used >= template.spec.maxConcurrent)
+      if (this.capacity(template.id).used >= template.spec.maxConcurrent)
         throw new HiveError(409, "Worker template is at its concurrent instance cap");
       const task = this.deps.tasks.get(input.brain, input.taskId);
       if (task.workerId !== input.agent.id) throw new HiveError(409, "Resume requires the same assigned task");
@@ -233,80 +220,14 @@ export class LauncherQueue {
         .get(input.agent.id) as { host_id: string | null } | undefined;
       const host = last ? last.host_id : template.spec.hostId ?? null;
       this.db.prepare(`INSERT INTO launch_requests (id,project_id,brain_id,template_id,template_snapshot,task_id,job_id,
-        agent_id,ticket_hash,state,reason,requested_at,launch_kind,host_id) VALUES (?,?,?,?,?,?,?,?,'',?,?,?,'resume',?)`).run(
+        agent_id,ticket_hash,state,reason,requested_at,launch_kind,host_id) VALUES (?,?,?,?,?,?,?,?,'','approved',?,?,'resume',?)`).run(
         input.requestId, template.projectId, input.brain.id, template.id,
         JSON.stringify({ id: template.id, label: template.spec.label }), input.taskId, task.jobId ?? null, input.agent.id,
-        state, "Resume hard-paused task", at, host);
+        "Resume hard-paused task", at, host);
       this.db.prepare("INSERT INTO launcher_commands (id,request_id,kind,state,payload,created_at,updated_at) VALUES (?,?,'launch','queued',?,?,?)")
         .run(randomUUID(), input.requestId, this.cipher.seal({ resume: true }), at, at);
       this.changed(input.requestId);
       return this.get(input.requestId);
-    });
-  }
-
-  approve(actor: Agent, id: string, templateId?: string): LaunchRequestView {
-    if (actor.role !== "human") throw new HiveError(403, "Only Human approves launches");
-    let expired = false;
-    const decided = this.deps.storage.transaction(() => {
-      const row = this.row(id);
-      if (row.state !== "awaiting_approval") throw new HiveError(409, "Launch request is no longer awaiting approval");
-      const agent = this.deps.identity.getAgent(row.agent_id);
-      if ((row.launch_kind === "claim" && (!agent.pending || agent.pending.until < Date.now())) ||
-        agent.removedAt !== undefined || agent.archivedAt !== undefined) {
-        this.db.prepare("UPDATE launch_requests SET state = 'expired' WHERE id = ?").run(id);
-        this.db.prepare("UPDATE launcher_commands SET state = 'cancelled', payload = '', updated_at = ? WHERE request_id = ? AND kind = 'launch'")
-          .run(Date.now(), id);
-        if (row.task_id) {
-          if (row.launch_kind === "resume") this.deps.tasks.resumeOutcome(row.task_id, row.id, row.agent_id, "expired");
-          else {
-            this.deps.tasks.launchOutcome(row.task_id, row.id, row.agent_id, "expired");
-            if (agent.archivedAt === undefined && agent.removedAt === undefined) this.deps.identity.archiveTaskWorker(row.agent_id);
-          }
-        } else if (agent.pending && agent.removedAt === undefined) this.deps.lifecycle.expireReservation(row.agent_id);
-        this.changed(id);
-        expired = true;
-        return this.get(id);
-      }
-      const target = templateId ?? row.template_id;
-      if (!target) throw new HiveError(409, "Worker template no longer exists");
-      if (row.launch_kind === "resume" && target !== row.template_id)
-        throw new HiveError(409, "Resume keeps the worker's template");
-      const template = this.deps.workerTemplates.get(target);
-      if (template.projectId !== row.project_id || !template.spec.enabled)
-        throw new HiveError(409, "Template must be enabled in the same project");
-      // Awaiting reservations do not consume approved capacity. Exclude this request after its move.
-      const cap = this.capacity(target);
-      if (cap.used >= cap.max) throw new HiveError(409, "Worker template is at its concurrent instance cap");
-      if (target !== row.template_id) this.deps.identity.retargetReservation(actor, row.agent_id, template);
-      // A replacement template brings its own host; a resume stays where its conversation is.
-      const host = target !== row.template_id ? template.spec.hostId ?? null : row.host_id;
-      this.db.prepare("UPDATE launch_requests SET template_id = ?, template_snapshot = ?, state = 'approved', decided_by = ?, decided_at = ?, host_id = ? WHERE id = ?")
-        .run(target, JSON.stringify({ id: template.id, label: template.spec.label }), actor.id, Date.now(), host, id);
-      this.changed(id);
-      return this.get(id);
-    });
-    if (expired) throw new HiveError(409, "Reserved worker expired before approval");
-    return decided;
-  }
-
-  reject(actor: Agent, id: string): LaunchRequestView {
-    if (actor.role !== "human") throw new HiveError(403, "Only Human rejects launches");
-    return this.deps.storage.transaction(() => {
-      const row = this.row(id);
-      if (row.state !== "awaiting_approval") throw new HiveError(409, "Launch request is no longer awaiting approval");
-      this.db.prepare("UPDATE launch_requests SET state = 'rejected', decided_by = ?, decided_at = ? WHERE id = ?")
-        .run(actor.id, Date.now(), id);
-      this.db.prepare("UPDATE launcher_commands SET state = 'cancelled', payload = '', updated_at = ? WHERE request_id = ? AND kind = 'launch'")
-        .run(Date.now(), id);
-      if (row.task_id) {
-        if (row.launch_kind === "resume") this.deps.tasks.resumeOutcome(row.task_id, row.id, row.agent_id, "rejected");
-        else {
-          this.deps.tasks.launchOutcome(row.task_id, row.id, row.agent_id, "rejected");
-          this.deps.identity.archiveTaskWorker(row.agent_id);
-        }
-      } else this.deps.lifecycle.expireReservation(row.agent_id);
-      this.changed(id);
-      return this.get(id);
     });
   }
 
@@ -326,11 +247,11 @@ export class LauncherQueue {
         this.changed(requestId);
         return;
       }
-      if (row.state === "rejected" || row.state === "expired") return;
+      if (row.state === "expired") return;
       this.db.prepare("UPDATE launch_requests SET state = 'cancelled' WHERE id = ?").run(requestId);
       this.db.prepare("UPDATE launcher_commands SET state = 'cancelled', payload = '', updated_at = ? WHERE request_id = ? AND kind = 'launch' AND state IN ('queued','dispatched')")
         .run(Date.now(), requestId);
-      if ((row.state === "approved" || row.state === "awaiting_approval") &&
+      if (row.state === "approved" &&
         this.deps.identity.getAgent(row.agent_id).archivedAt === undefined) this.deps.lifecycle.expireReservation(row.agent_id);
       if (row.session) this.db.prepare("INSERT INTO launcher_commands (id, request_id, kind, state, payload, created_at, updated_at) VALUES (?, ?, 'kill', 'queued', ?, ?, ?)")
         .run(randomUUID(), requestId, this.cipher.seal({ session: row.session }), Date.now(), Date.now());
@@ -342,7 +263,7 @@ export class LauncherQueue {
   expireReservationRequest(requestId: string): void {
     this.deps.storage.transaction(() => {
       const row = this.row(requestId);
-      if ((row.state === 'awaiting_approval' || row.state === 'approved') && !row.session) {
+      if (row.state === 'approved' && !row.session) {
         this.db.prepare("UPDATE launch_requests SET state='expired' WHERE id=?").run(requestId);
         this.db.prepare(`UPDATE launcher_commands SET state='cancelled',payload='',updated_at=?
           WHERE request_id=? AND kind='launch'`).run(Date.now(), requestId);
@@ -355,14 +276,14 @@ export class LauncherQueue {
 
   /** Template deletion may proceed only after no live worker or pending command uses it. */
   hasActiveTemplateRequests(templateId: string): boolean {
-    return Boolean(this.db.prepare("SELECT 1 FROM launch_requests WHERE template_id = ? AND state IN ('awaiting_approval','approved','launching') LIMIT 1")
+    return Boolean(this.db.prepare("SELECT 1 FROM launch_requests WHERE template_id = ? AND state IN ('approved','launching') LIMIT 1")
       .get(templateId));
   }
 
   /** Called before project agents and templates are deleted, inside their transaction. */
   purgeProject(projectId: string): void {
     const active = this.db.prepare(`SELECT 1 FROM launch_requests r LEFT JOIN launcher_commands c ON c.request_id = r.id
-      WHERE r.project_id = ? AND (r.state IN ('awaiting_approval','approved','launching','launched')
+      WHERE r.project_id = ? AND (r.state IN ('approved','launching','launched')
         OR c.state = 'dispatched' OR (c.kind = 'kill' AND c.state IN ('queued','failed')
           AND c.rowid = (SELECT MAX(k.rowid) FROM launcher_commands k WHERE k.request_id = r.id AND k.kind = 'kill'))) LIMIT 1`)
       .get(projectId);
@@ -391,73 +312,90 @@ export class LauncherQueue {
     return account;
   }
 
-  /** Stable command ID and payload across polls/restarts. Native deduplicates by this ID and session. */
+  /**
+   * Stable command ID and payload across polls/restarts. Native deduplicates by this ID and session.
+   *
+   * A queued command that cannot go now waits without holding up the ones behind it:
+   * - a launch or a kill for a remote host that cannot take it (offline, or not reported yet): Server.app cannot list
+   *   that host, so it could not tell a running session from a gone one;
+   * - a launch whose template has no free slot. A request over its template's limit is refused when it is made, so
+   *   only a launch queued before the limit applied to it waits here: Human lowered the limit since, or the request
+   *   waited for approval in a release that checked the limit when Human approved. It starts when a worker of the
+   *   template leaves, or expires with its reservation.
+   * A dispatched one is always handed out again.
+   */
   next(serverUrl: string): LauncherCommand | null {
     return this.deps.storage.transaction(() => {
-      // A launch or a kill for a remote host that cannot take it now (offline, or not reported yet) waits, queued,
-      // without holding up the commands behind it: Server.app cannot list that host, so it could not tell a running
-      // session from a gone one. A dispatched one is always handed out again.
-      const command = (this.db.prepare(`SELECT c.*, r.host_id AS host_id FROM launcher_commands c LEFT JOIN launch_requests r ON r.id = c.request_id
+      const commands = this.db.prepare(`SELECT c.*, r.host_id AS host_id FROM launcher_commands c LEFT JOIN launch_requests r ON r.id = c.request_id
         WHERE c.state = 'dispatched' OR (c.state = 'queued' AND (c.kind = 'kill' OR r.state = 'approved'))
-        ORDER BY c.created_at, c.id`).all() as (CommandRow & { host_id: string | null })[])
-        .find(row => row.state === "dispatched" || this.hostReady(row.host_id));
-      if (!command) return null;
-      if (command.state === "dispatched") return this.cipher.open<LauncherCommand>(command.payload);
-      let payload: LauncherCommand;
-      if (command.kind === "kill") {
-        const privatePayload = this.cipher.open<{ session: string }>(command.payload);
-        if (!terminalSessionName(privatePayload.session)) throw new HiveError(500, "Invalid queued session");
-        payload = { id: command.id, kind: "kill", session: privatePayload.session };
-      } else {
-        const row = this.row(command.request_id!);
-        const agent = this.deps.identity.getAgent(row.agent_id), project = this.deps.projects.getProject(row.project_id);
-        if (!row.template_id) throw new HiveError(409, "Worker template no longer exists");
-        const template = this.deps.workerTemplates.get(row.template_id);
-        const resuming = row.launch_kind === "resume";
-        const invalid = resuming
-          ? Boolean(agent.pending || !row.task_id || !this.deps.tasks.canLaunchResume(row.task_id, agent.id, row.id) ||
-            agent.removedAt !== undefined || agent.archivedAt !== undefined || !template.spec.enabled)
-          : Boolean(!agent.pending || agent.pending.until < Date.now() || agent.removedAt !== undefined ||
-            agent.archivedAt !== undefined || !template.spec.enabled);
-        if (invalid) {
-          this.db.prepare("UPDATE launch_requests SET state = ? WHERE id = ?").run(resuming ? "failed" : "expired", row.id);
-          this.db.prepare("UPDATE launcher_commands SET state = 'cancelled', payload = '', updated_at = ? WHERE id = ?").run(Date.now(), command.id);
-          this.changed(row.id);
-          if (row.task_id) {
-            if (resuming) this.deps.tasks.resumeOutcome(row.task_id, row.id, row.agent_id, "failed");
-            else {
-              this.deps.tasks.launchOutcome(row.task_id, row.id, row.agent_id, "expired");
-              if (agent.archivedAt === undefined && agent.removedAt === undefined) this.deps.identity.archiveTaskWorker(row.agent_id);
-            }
-          } else if (agent.pending && agent.removedAt === undefined) this.deps.lifecycle.expireReservation(row.agent_id);
-          return null;
-        }
-        const ticket = resuming ? undefined : this.cipher.open<{ ticket: string }>(command.payload).ticket;
-        if (!resuming && createHash("sha256").update(ticket!).digest("hex") !== row.ticket_hash)
-          throw new HiveError(500, "Launch ticket integrity failed");
-        const context = launchContext(this.deps.home, serverUrl, project, row.host_id);
-        const built = buildLaunchCommand({ software: template.spec.software, model: template.spec.model,
-          effort: template.spec.effort, extraFlags: template.spec.extraFlags,
-          ...projectLaunchTools(context, project), workspacePath: project.worktree,
-          cdWorktree: Boolean(project.worktree), projectSlug: project.slug, hiveName: project.name,
-          passProject: true, role: "worker", seniority: template.spec.seniority, focus: template.spec.focus || null,
-          adoptUntrusted: true, claim: ticket, claimName: agent.name,
-          resume: resuming, resumeName: resuming ? agent.name : undefined });
-        if (!built.cwd) throw new HiveError(409, "Project needs a worktree before a worker can launch");
-        const account = this.launchAccount(template);
-        const session = workerSession(project.slug, agent.name);
-        payload = { id: command.id, kind: "launch", requestId: row.id, templateId: template.id,
-          project: project.slug, agent: agent.name, title: template.spec.label,
-          session, command: built.command, cwd: built.cwd,
-          ...(Object.keys(template.spec.environment).length ? { environment: template.spec.environment } : {}),
-          ...(account ? { account } : {}), ...(row.host_id ? { host: row.host_id } : {}) };
-        this.db.prepare("UPDATE launch_requests SET state = 'launching', session = ? WHERE id = ?").run(session, row.id);
-        this.changed(row.id);
+        ORDER BY c.created_at, c.id`).all() as (CommandRow & { host_id: string | null })[];
+      for (const command of commands) {
+        if (command.state === "dispatched") return this.cipher.open<LauncherCommand>(command.payload);
+        if (!this.hostReady(command.host_id)) continue;
+        const payload = command.kind === "kill" ? this.killPayload(command) : this.launchPayload(command, serverUrl);
+        if (payload === "waits") continue;
+        if (!payload) return null;
+        this.db.prepare("UPDATE launcher_commands SET state = 'dispatched', payload = ?, updated_at = ? WHERE id = ?")
+          .run(this.cipher.seal(payload), Date.now(), command.id);
+        return payload;
       }
-      this.db.prepare("UPDATE launcher_commands SET state = 'dispatched', payload = ?, updated_at = ? WHERE id = ?")
-        .run(this.cipher.seal(payload), Date.now(), command.id);
-      return payload;
+      return null;
     });
+  }
+
+  private killPayload(command: CommandRow): LauncherCommand {
+    const privatePayload = this.cipher.open<{ session: string }>(command.payload);
+    if (!terminalSessionName(privatePayload.session)) throw new HiveError(500, "Invalid queued session");
+    return { id: command.id, kind: "kill", session: privatePayload.session };
+  }
+
+  /** The launch to hand out; `waits` while its template has no free slot; null once a launch that can no longer start is settled. */
+  private launchPayload(command: CommandRow, serverUrl: string): LauncherCommand | "waits" | null {
+    const row = this.row(command.request_id!);
+    const agent = this.deps.identity.getAgent(row.agent_id), project = this.deps.projects.getProject(row.project_id);
+    if (!row.template_id) throw new HiveError(409, "Worker template no longer exists");
+    const template = this.deps.workerTemplates.get(row.template_id);
+    const resuming = row.launch_kind === "resume";
+    const invalid = resuming
+      ? Boolean(agent.pending || !row.task_id || !this.deps.tasks.canLaunchResume(row.task_id, agent.id, row.id) ||
+        agent.removedAt !== undefined || agent.archivedAt !== undefined || !template.spec.enabled)
+      : Boolean(!agent.pending || agent.pending.until < Date.now() || agent.removedAt !== undefined ||
+        agent.archivedAt !== undefined || !template.spec.enabled);
+    if (invalid) {
+      this.db.prepare("UPDATE launch_requests SET state = ? WHERE id = ?").run(resuming ? "failed" : "expired", row.id);
+      this.db.prepare("UPDATE launcher_commands SET state = 'cancelled', payload = '', updated_at = ? WHERE id = ?").run(Date.now(), command.id);
+      this.changed(row.id);
+      if (row.task_id) {
+        if (resuming) this.deps.tasks.resumeOutcome(row.task_id, row.id, row.agent_id, "failed");
+        else {
+          this.deps.tasks.launchOutcome(row.task_id, row.id, row.agent_id, "expired");
+          if (agent.archivedAt === undefined && agent.removedAt === undefined) this.deps.identity.archiveTaskWorker(row.agent_id);
+        }
+      } else if (agent.pending && agent.removedAt === undefined) this.deps.lifecycle.expireReservation(row.agent_id);
+      return null;
+    }
+    if (this.deps.identity.templateWorkersStarted(template.id) >= template.spec.maxConcurrent) return "waits";
+    const ticket = resuming ? undefined : this.cipher.open<{ ticket: string }>(command.payload).ticket;
+    if (!resuming && createHash("sha256").update(ticket!).digest("hex") !== row.ticket_hash)
+      throw new HiveError(500, "Launch ticket integrity failed");
+    const context = launchContext(this.deps.home, serverUrl, project, row.host_id);
+    const built = buildLaunchCommand({ software: template.spec.software, model: template.spec.model,
+      effort: template.spec.effort, extraFlags: template.spec.extraFlags,
+      ...projectLaunchTools(context, project), workspacePath: project.worktree,
+      cdWorktree: Boolean(project.worktree), projectSlug: project.slug, hiveName: project.name,
+      passProject: true, role: "worker", seniority: template.spec.seniority, focus: template.spec.focus || null,
+      adoptUntrusted: true, claim: ticket, claimName: agent.name,
+      resume: resuming, resumeName: resuming ? agent.name : undefined });
+    if (!built.cwd) throw new HiveError(409, "Project needs a worktree before a worker can launch");
+    const account = this.launchAccount(template);
+    const session = workerSession(project.slug, agent.name);
+    this.db.prepare("UPDATE launch_requests SET state = 'launching', session = ? WHERE id = ?").run(session, row.id);
+    this.changed(row.id);
+    return { id: command.id, kind: "launch", requestId: row.id, templateId: template.id,
+      project: project.slug, agent: agent.name, title: template.spec.label,
+      session, command: built.command, cwd: built.cwd,
+      ...(Object.keys(template.spec.environment).length ? { environment: template.spec.environment } : {}),
+      ...(account ? { account } : {}), ...(row.host_id ? { host: row.host_id } : {}) };
   }
 
   result(id: string, input: { status: "launched" | "failed" | "killed"; session?: string; error?: string }): void {

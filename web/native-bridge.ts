@@ -30,9 +30,6 @@ export type NativeMessage =
   /** `target` is the hash route the notice opens; the app hands it back as a "navigate" command on click. */
   | { type: "notify"; title: string; body: string; tag: string; target: string }
   | { type: "badge"; count: number }
-  /** Native app forwards approval decisions over its verified broker and signed launcher channel. */
-  | { type: "launcher-approve"; id: string; requestId: string; templateId?: string }
-  | { type: "launcher-reject"; id: string; requestId: string }
   | TerminalMessage;
 
 /** Posts to the app; false in a browser or when WebKit refuses the message. */
@@ -162,27 +159,8 @@ export const TERMINAL_BROKER_LIMITS = {
   requestBytes: 1024 * 1024,
 } as const;
 
-/**
- * Environment variables a launch hands its agent without argv (HivemindKit LaunchSecrets): today only OpenCode's
- * OPENCODE_API_KEY, read by its opencode-go and opencode (Zen) providers. Pasted per launch and never saved; see
- * docs/terminal-broker.md#launch-secrets.
- */
-export type TerminalLaunchSecrets = { OPENCODE_API_KEY: string };
-
-/** The only secret names the app and the broker take; any other drops the whole message. */
-export const TERMINAL_SECRET_NAMES: readonly (keyof TerminalLaunchSecrets)[] = ["OPENCODE_API_KEY"];
-/** Bytes of one secret value, at most (HivemindKit LaunchSecrets.maxValueBytes). */
-export const TERMINAL_SECRET_MAX_BYTES = 512;
-/** 1–512 printable ASCII characters: no space, tab, newline, NUL or anything outside ASCII. */
+/** A template secret's value (HivemindKit TemplateSecretValue): 1–512 printable ASCII characters, no space, tab, newline or NUL. */
 const SECRET_VALUE = /^[\x21-\x7e]{1,512}$/;
-
-export const OPENCODE_API_KEY_PROBLEM =
-  `The OpenCode Go API key must be at most ${TERMINAL_SECRET_MAX_BYTES} printable characters, without spaces or line breaks`;
-
-/** Why the app would refuse this secret value, or null. Never quotes the value. */
-export function terminalSecretProblem(value: string): string | null {
-  return SECRET_VALUE.test(value) ? null : OPENCODE_API_KEY_PROBLEM;
-}
 
 /** One agent session to start, or reuse when it already runs (the same project + agent). */
 export type TerminalSessionLaunch = {
@@ -194,7 +172,7 @@ export type TerminalSessionLaunch = {
   title: string;
   /** Absolute, "~" or "~/…"; null or absent: the home folder. */
   cwd?: string | null;
-  /** Shell text run by /bin/zsh -lic in the folder, as Copy would copy it (without its cd). */
+  /** Shell text run by /bin/zsh -lic in the folder. */
   command: string;
   /**
    * The session the agent last reported (agent.terminalSession): the broker reuses it while it runs, so an agent
@@ -202,13 +180,8 @@ export type TerminalSessionLaunch = {
    */
   session?: string | null;
   /**
-   * Handed to the agent's shell through a private file, never argv, and never saved. Ignored when the launch reuses a
-   * running session (nothing is started). Never part of the copied command.
-   */
-  secrets?: TerminalLaunchSecrets;
-  /**
-   * The sheet's Environment variables (src/shared/launch-environment.ts), handed to the agent's shell through the
-   * same private file as `secrets`, never argv. Ignored when the launch reuses a running session. Absent when none.
+   * The sheet's Environment variables (src/shared/launch-environment.ts), handed to the agent's shell through a
+   * private file, never argv. Ignored when the launch reuses a running session. Absent when none.
    */
   environment?: Record<string, string>;
   /** The worker template launched: Hivemind Server adds the template's secrets from its Keychain (docs/terminal-broker.md#template-secrets). */
@@ -307,8 +280,6 @@ export type TerminalEvent =
   | { type: "terminal-killed"; id: string | null; sessions: string[]; errors: TerminalKillFailure[] }
   /** A template's secret names, answering a template-secrets-* message. */
   | { type: "template-secrets"; id: string | null; template: string; names: string[] }
-  /** The broker relayed a signed Human decision to the launcher channel. */
-  | { type: "launcher-decided"; id: string; requestId: string; action: "approve" | "reject" }
   /** The answer to account-prepare: `error` (never a token or file contents) exactly when not `ok`. */
   | { type: "account-prepared"; id: string | null; ok: boolean; loggedIn: boolean; error?: string }
   /** The answer to conversations-find: each agent's last conversation on the host, by agent id, carrying the host. */
@@ -352,7 +323,7 @@ const TEMPLATE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 /** Why a template secret's name would be refused (the app's TemplateSecrets.isValidName), or null. */
 export const templateSecretNameProblem = workerSecretNameProblem;
 
-/** Why the app would refuse a template secret's value (the OpenCode Go API key's rule), or null. Never quotes it. */
+/** Why the app would refuse a template secret's value, or null. Never quotes it. */
 export function templateSecretValueProblem(value: string): string | null {
   return SECRET_VALUE.test(value) ? null : "A secret is 1–512 printable ASCII characters, without spaces.";
 }
@@ -413,10 +384,6 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
       if (!Array.isArray(names) || !names.every(name => typeof name === "string" && templateSecretNameProblem(name) === null)) return null;
       return { type: "template-secrets", id, template, names: names as string[] };
     }
-    case "launcher-decided":
-      return id !== null && typeof detail.requestId === "string" && detail.requestId.length > 0 &&
-        (detail.action === "approve" || detail.action === "reject")
-        ? { type: "launcher-decided", id, requestId: detail.requestId, action: detail.action } : null;
     case "account-prepared": {
       const { ok, loggedIn, error } = detail;
       if (typeof ok !== "boolean" || typeof loggedIn !== "boolean") return null;
@@ -519,20 +486,8 @@ export function terminalSessionLaunchProblem(launches: readonly TerminalSessionL
     }
     if ([...launch.title].length > limits.titleChars || launch.title.includes("\0")) return "The title is too long";
     if (!launch.command.trim() || launch.command.includes("\0")) return "The command is empty";
-    if (utf8Length(launch.command) > limits.commandBytes) return "The command is too long to launch; copy it instead";
+    if (utf8Length(launch.command) > limits.commandBytes) return "The command is too long to launch";
     if (launch.session != null && !terminalSessionName(launch.session)) return "Not a Hivemind session";
-    if (launch.secrets !== undefined) {
-      const secrets = launch.secrets as unknown;
-      if (!isRecord(secrets)) return "Launch secrets must be an object";
-      const names = Object.keys(secrets);
-      if (names.length === 0 || names.some(name => !(TERMINAL_SECRET_NAMES as readonly string[]).includes(name))) {
-        return "Only an OpenCode Go API key can be passed to a launch";
-      }
-      for (const name of names) {
-        const value = secrets[name];
-        if (typeof value !== "string" || terminalSecretProblem(value)) return OPENCODE_API_KEY_PROBLEM;
-      }
-    }
     if (launch.environment !== undefined) {
       const problem = launchEnvironmentProblem(launch.environment);
       if (problem) return problem;
@@ -559,8 +514,8 @@ export function terminalSessionLaunchProblem(launches: readonly TerminalSessionL
 
 /** The launches as a terminal-launch message carries them: absent fields left out. */
 export function terminalLaunchItems(launches: readonly TerminalSessionLaunch[]) {
-  return launches.map(({ project, agent, title, cwd, command, session, secrets, environment, template, account, host }) =>
-    ({ project, agent, title, ...(cwd ? { cwd } : {}), command, ...(session ? { session } : {}), ...(secrets ? { secrets } : {}),
+  return launches.map(({ project, agent, title, cwd, command, session, environment, template, account, host }) =>
+    ({ project, agent, title, ...(cwd ? { cwd } : {}), command, ...(session ? { session } : {}),
       ...(environment ? { environment } : {}), ...(template ? { template } : {}), ...(account ? { account } : {}),
       ...(host ? { host } : {}) }));
 }

@@ -12,7 +12,7 @@ import { WORKER_TEMPLATE_LIMITS, type WorkerTemplate, type WorkerTemplateSpec } 
 
 const spec = (patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({
   label: "Codex senior", description: "Backend and API work that needs care.", software: "codex2", model: "gpt-6-sol",
-  effort: "high", extraFlags: "", environment: { OPENCODE_DISABLE_FFF: "1" }, secretNames: ["OPENCODE_API_KEY"],
+  effort: "high", extraFlags: "", environment: { TOOL_DISABLE_CACHE: "1" }, secretNames: ["GITHUB_TOKEN"],
   seniority: "senior", focus: "backend", maxConcurrent: 2, enabled: true, ...patch,
 });
 
@@ -71,7 +71,7 @@ test("invalid templates are refused with the field and reason, never the value",
     [{ slug: "a", spec: spec({ secretNames: ["TOKEN", "token"] }) }, /named twice/],
     [{ slug: "a", spec: spec({ environment: { TOKEN: "x" }, secretNames: ["TOKEN"] }) }, /both a secret and an environment variable/],
     [{ slug: "a", spec: spec({ maxConcurrent: 0 }) }, /spec\.maxConcurrent/],
-    [{ slug: "a", spec: { ...spec(), secrets: { OPENCODE_API_KEY: "sk-live-secret" } } }, /spec/],
+    [{ slug: "a", spec: { ...spec(), secrets: { GITHUB_TOKEN: "sk-live-secret" } } }, /spec/],
   ];
   for (const [body, message] of cases) {
     const refused = await call("POST", url, body);

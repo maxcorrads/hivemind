@@ -10,7 +10,6 @@ import { AgentConfirmSheet, HelpSheet } from "./HiveSheets.tsx";
 import { AgentPanel } from './AgentPanel.tsx';
 import { Inbox } from "./Inbox.tsx";
 import { LaunchSheet } from "./LaunchSheet.tsx";
-import { LaunchRequests, useLaunchRequests } from "./LaunchRequests.tsx";
 import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { useNativeBridge } from "./native-bridge.ts";
@@ -79,7 +78,6 @@ export function App() {
     go(next);
   };
   const notifications = useDesktopNotifications(channels, navigate);
-  const launchRequests = useLaunchRequests();
   const [taskTick, setTaskTick] = useState(0);
   const taskRefreshTimer = useRef<number | null>(null);
   const requestTaskRefresh = () => {
@@ -91,7 +89,7 @@ export function App() {
     selection, hive, channel: channelPane, thread: threadState, inboxLoad: inbox.inboxLoad, changeSelection,
     reopenDm: dms.reopenDm, onActivity: inbox.receive, setErr,
     onLiveEvent: event => {
-      notifications.onLiveEvent(event); launchRequests.onLiveEvent(event);
+      notifications.onLiveEvent(event);
       if (event.type === 'task' || event.type === 'job' || event.type === 'launch-requests' ||
         event.type === 'agent' || event.type === 'hello') requestTaskRefresh();
     },
@@ -133,11 +131,10 @@ export function App() {
   const [launchOpen, setLaunchOpen] = useState(false);
   const [agentPanelId, setAgentPanelId] = useState<string | null>(null);
   const [resumeAgentId, setResumeAgentId] = useState<string | null>(null);
-  const [resumeAliases, setResumeAliases] = useState<string[]>([]);
   /** Project preselected in the Launch sheet when it is opened from a project's roster. */
   const [launchProject, setLaunchProject] = useState<string | null>(null);
   const [taskDraft, setTaskDraft] = useState<{ channelId: string; token: string; text: string } | null>(null);
-  const openLaunch = (project: string | null = null) => { setResumeAgentId(null); setResumeAliases([]); setLaunchProject(project); setLaunchOpen(true); };
+  const openLaunch = (project: string | null = null) => { setResumeAgentId(null); setLaunchProject(project); setLaunchOpen(true); };
 
   const projectAgents = (snap?.agents ?? []).filter((a) => a.role === "human" || !a.project || a.project === selectedProject);
   const { inboxBox, inboxItems, inboxPage, inboxBusy } = inbox;
@@ -162,11 +159,6 @@ export function App() {
       setTaskDraft({ channelId: channel.id, token: crypto.randomUUID(), text: `[Task ${item.task.id}](${thread})` });
       navigate({ kind: 'channel', id: channel.id });
     } catch (error) { setErr(String((error as Error)?.message || error)); }
-  };
-  const setAgentLaunchMode = async (agent: Agent, mode: "approval" | "auto") => {
-    const { agent: saved } = await api.setAgentLaunchMode(agent.name, mode);
-    setSnap(current => current ? { ...current,
-      agents: current.agents.map(item => item.id === saved.id ? saved : item) } : current);
   };
   /** Error banner retry: reload the snapshot and whatever conversation or inbox is on screen. */
   const retry = () => {
@@ -281,7 +273,6 @@ export function App() {
           onAskAgent: (name, kind) => kind === 'remove'
             ? setAgentPanelId(snap.agents.find(agent => agent.name === name)?.id ?? null)
             : agentConfirm.setAgentConfirm({ name, kind }),
-          onSetLaunchMode: setAgentLaunchMode,
         }} />
 
       <main className="desk">
@@ -314,12 +305,7 @@ export function App() {
             onAll={() => navigate({ kind: 'tasks', project: null })}
             onOpenThread={item => navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id })}
             onOpenWorker={item => setAgentPanelId(item.worker.id)}
-            onMessageBrain={item => void messageTaskBrain(item)}
-            requests={<LaunchRequests requests={sel.project
-              ? launchRequests.requests.filter(request => projects.find(project => project.id === request.projectId)?.slug === sel.project)
-              : launchRequests.requests} projects={projects} agents={snap.agents}
-              launcherAvailable={Boolean(snap.launcherAvailable)} error={launchRequests.error} loading={launchRequests.loading}
-              onRetry={() => void launchRequests.refresh()} onDecide={launchRequests.decide} />} />
+            onMessageBrain={item => void messageTaskBrain(item)} />
         ) : sel.kind === "inbox" ? (
           <Inbox
             key={`${sel.project}:${inboxBox}`}
@@ -340,9 +326,6 @@ export function App() {
             }
             onOlder={inbox.loadOlder}
             onMarkSeen={inbox.markAllSeen}
-            requests={<LaunchRequests requests={launchRequests.requests} projects={projects} agents={snap.agents}
-              launcherAvailable={Boolean(snap.launcherAvailable)} error={launchRequests.error} loading={launchRequests.loading}
-              onRetry={() => void launchRequests.refresh()} onDecide={launchRequests.decide} />}
           />
         ) : sel.kind === "dms" ? (
           <MobileDms snap={snap} project={sel.project} onOpen={id => go({ kind: "channel", id })} onUnread={openUnread} />
@@ -432,8 +415,7 @@ export function App() {
           agents={snap.agents}
           defaultProject={launchProject ?? selectedProject}
           resumeAgentId={resumeAgentId ?? undefined}
-          resumeAliases={resumeAliases}
-          onClose={() => { setLaunchOpen(false); setLaunchProject(null); setResumeAgentId(null); setResumeAliases([]); }}
+          onClose={() => { setLaunchOpen(false); setLaunchProject(null); setResumeAgentId(null); }}
         />
       )}
 
@@ -441,8 +423,7 @@ export function App() {
         onClose={() => setAgentPanelId(current => current === agentPanelId ? null : current)} onChanged={refreshSnap}
         onMessage={agent => { setAgentPanelId(null); void onAgent(agent); }}
         onClear={agent => { setAgentPanelId(null); agentConfirm.setAgentConfirm({ name: agent.name, kind: 'clear' }); }}
-        onResume={(agent, aliases) => { setAgentPanelId(null); setResumeAgentId(agent.id); setResumeAliases(aliases);
-          setLaunchProject(agent.project); setLaunchOpen(true); }}
+        onResume={agent => { setAgentPanelId(null); setResumeAgentId(agent.id); setLaunchProject(agent.project); setLaunchOpen(true); }}
         onOpenTask={item => { setAgentPanelId(null); navigate({ kind: 'tasks', project: item.project }); }}
         onOpenThread={item => { setAgentPanelId(null); navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id }); }} />}
 

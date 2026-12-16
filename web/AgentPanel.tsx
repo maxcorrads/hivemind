@@ -13,16 +13,16 @@ import { workerTrafficLabel } from './task-views-model.ts';
 import { terminalHub, useTerminalState } from './use-terminal.ts';
 import { hostLabel, useHosts } from './use-host-labels.ts';
 
-type IdentityDraft = { name: string; focus: string; seniority: 'junior' | 'mid' | 'senior' | '' };
+type IdentityDraft = { focus: string; seniority: 'junior' | 'mid' | 'senior' | '' };
 
 function identityDraft(agent: Agent): IdentityDraft {
-  return { name: agent.name, focus: agent.focus ?? '', seniority: agent.seniority ?? '' };
+  return { focus: agent.focus ?? '', seniority: agent.seniority ?? '' };
 }
 
 export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage, onClear, onResume, onOpenTask, onOpenThread, onChanged }: {
   agentId: string; agents: Agent[]; projects: Project[]; tick: number; onClose: () => void; onMessage: (agent: Agent) => void;
   onClear: (agent: Agent) => void;
-  onResume: (agent: Agent, resumeAliases: string[]) => void; onOpenTask: (item: NonNullable<AgentOverview['currentTask']>) => void;
+  onResume: (agent: Agent) => void; onOpenTask: (item: NonNullable<AgentOverview['currentTask']>) => void;
   onOpenThread: (item: NonNullable<AgentOverview['currentTask']>) => void;
   onChanged: () => Promise<unknown>;
 }) {
@@ -73,7 +73,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const active = agent && agent.removedAt === undefined && agent.archivedAt === undefined;
   const fixed = overview?.profile.type === 'fixed';
   const runtime = agent ? agentRuntime(agent, { agents }, terminals, overview?.work ?? undefined) : null;
-  const stopSession = agent ? verifiedStopSession(agent, agents, terminals, overview?.resumeAliases ?? []) : null;
+  const stopSession = agent ? verifiedStopSession(agent, agents, terminals) : null;
   // The session's host when it runs on one (docs/remote-hosts.md#sessions-and-terminals); Stop ends it there.
   const sessionName = stopSession ?? runtime?.sessionName ?? null;
   const sessionHostId = (terminals.sessions ?? terminals.lastKnownSessions)?.find(item => item.name === sessionName)?.host;
@@ -83,9 +83,8 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const saveIdentity = async (event: FormEvent) => {
     event.preventDefault();
     if (!agent || !identity || !overview || identityConflict) return;
-    const body: { expectedRevision: number; name?: string; focus?: string | null; seniority?: 'junior' | 'mid' | 'senior' } =
+    const body: { expectedRevision: number; focus?: string | null; seniority?: 'junior' | 'mid' | 'senior' } =
       { expectedRevision: identityBase.current ?? overview.identityRevision };
-    if (identity.name.trim() !== agent.name) body.name = identity.name.trim();
     if (identity.focus.trim() !== (agent.focus ?? '')) body.focus = identity.focus.trim() || null;
     if (identity.seniority && identity.seniority !== agent.seniority) body.seniority = identity.seniority;
     if (Object.keys(body).length === 1) return;
@@ -197,7 +196,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
             {/* A task-bound worker resumes the same way: it rejoins by name, with launch settings chosen afresh. */}
             <button type="button" className="btn" disabled={!active || Boolean(stopSession) || runtime?.sessionState === 'running'}
               title={stopSession || runtime?.sessionState === 'running' ? 'A session is already running' : undefined}
-              onClick={() => onResume(agent, overview.resumeAliases)}>Resume…</button>
+              onClick={() => onResume(agent)}>Resume…</button>
             {fixed && <button type="button" className="btn btn-danger" disabled={!active || !stopSession || Boolean(busy)}
               title={!stopSession ? 'A uniquely owned live session is required' : undefined}
               onClick={() => setStopConfirm(true)}>Stop session…</button>}
@@ -209,12 +208,11 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
           </div>}
           {active && identity && <form className="agent-panel-section" onSubmit={event => void saveIdentity(event)}>
             <h3>Identity</h3>
-            <label>Name<input value={identity.name} required maxLength={100} onChange={event => setIdentity({ ...identity, name: event.target.value })} /></label>
             <label>Focus<input value={identity.focus} maxLength={200} onChange={event => setIdentity({ ...identity, focus: event.target.value })} /></label>
             {agent.role === 'worker' && <label>Seniority<select value={identity.seniority} onChange={event => setIdentity({ ...identity, seniority: event.target.value as IdentityDraft['seniority'] })}>
               <option value="">Unspecified</option><option value="junior">Junior</option><option value="mid">Mid</option><option value="senior">Senior</option>
             </select></label>}
-            {identityConflict && <p role="status">Current saved name: {agent.name}; focus: {agent.focus ?? 'none'}; seniority: {agent.seniority ?? 'none'}.</p>}
+            {identityConflict && <p role="status">Current saved focus: {agent.focus ?? 'none'}; seniority: {agent.seniority ?? 'none'}.</p>}
             <div className="agent-panel-actions"><button type="submit" className="btn" disabled={Boolean(busy) || identityConflict}>Save identity</button>
               <button type="button" className="btn" onClick={() => { setIdentity(identityDraft(agent)); identityBase.current = overview.identityRevision;
                 setIdentityConflict(false); }}>Reload saved values</button></div>

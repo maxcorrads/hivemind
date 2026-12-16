@@ -94,7 +94,6 @@ test('archived task-bound participants and deleted template retain launch snapsh
   const template = f.hive.workerTemplates.create(f.human, f.alpha.id, { slug: 'historic', spec });
   const requested = f.hive.workerOrchestration.request(f.brainA,
     { requestId: randomUUID(), template: 'historic', contract: contract('Historical task') });
-  f.hive.launcherQueue.approve(f.human, requested.request.id);
   const launch = f.hive.launcherQueue.next('http://127.0.0.1:7520');
   assert.ok(launch && launch.kind === 'launch');
   f.hive.launcherQueue.result(launch.id, { status: 'launched', session: launch.session });
@@ -146,7 +145,6 @@ test('Human control availability follows confirmed native close and uncertain re
   f.hive.workerTemplates.create(f.human, f.alpha.id, { slug: 'controlled', spec });
   const requested = f.hive.workerOrchestration.request(f.brainA,
     { requestId: randomUUID(), template: 'controlled', contract: contract('Controlled task') });
-  f.hive.launcherQueue.approve(f.human, requested.request.id);
   const launch = f.hive.launcherQueue.next('http://127.0.0.1:7520');
   assert.ok(launch && launch.kind === 'launch');
   f.hive.launcherQueue.result(launch.id, { status: 'launched', session: launch.session });
@@ -175,9 +173,8 @@ test('Human control availability follows confirmed native close and uncertain re
   assert.ok(retryKill && retryKill.kind === 'kill');
   f.hive.launcherQueue.result(retryKill.id, { status: 'killed' });
   assert.deepEqual(availability(), { retryClose: false, resume: true });
-  const resuming = control({ type: 'resume' });
+  control({ type: 'resume' });
   assert.deepEqual(availability(), { retryClose: false, resume: false });
-  f.hive.launcherQueue.approve(f.human, resuming.pause!.resumeRequestId!);
   const relaunched = f.hive.launcherQueue.next('http://127.0.0.1:7520');
   assert.ok(relaunched && relaunched.kind === 'launch');
   f.hive.launcherQueue.result(relaunched.id, { status: 'failed' });

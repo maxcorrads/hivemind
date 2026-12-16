@@ -189,10 +189,10 @@ Agents launched from Hivemind.app always run in **tmux sessions** that Hivemind
 Server.app's [terminal broker](terminal-broker.md) owns, on a tmux server of
 Hivemind's own (`tmux -L hivemind`). Your own tmux sessions are never touched.
 tmux comes from Homebrew (`brew install tmux`); Hivemind never bundles it. A
-browser shows none of this: it has no bridge, and the Launch sheet offers only
-**Copy** there.
+browser shows none of this: it has no bridge, and the Launch sheet only says
+there that launching needs the macOS app.
 
-**Launch agent sheet.** Next to **Copy command** there are two buttons:
+**Launch agent sheet.** There are two buttons:
 
 - **Open in Terminal** starts the agent in its own tmux session and opens a
   Terminal.app window attached to it.
@@ -207,8 +207,7 @@ started again. Both buttons are disabled with
 a notice while the app connects to the broker, with **Start Hivemind Server to
 use terminals** (and a button that starts it) when Hivemind Server is not
 running, and with **Install tmux: `brew install tmux`** when tmux is missing.
-There is no launch outside tmux. **Copy** and **Copy all** work as before: the
-pasted text opens plain Terminal windows, not tmux.
+There is no launch outside tmux.
 
 Once Hivemind Server has a [remote host](remote-hosts.md#launch), the sheet has a
 **Host** field: **This Mac** (the default) or a host. Every session the sheet
@@ -218,36 +217,22 @@ Terminal.app window attached to it over SSH, and the Terminals sheet lists it
 ([Sessions and terminals](remote-hosts.md#sessions-and-terminals)). With no host
 there is no field and nothing changes.
 
-When the software is OpenCode (`opencode`, or any name containing it), the sheet
-has an **OpenCode Go API key (optional)** field, a masked input. A key pasted
-there reaches the agents of this launch as `OPENCODE_API_KEY`, which OpenCode's
-`opencode-go` and Zen providers read; left empty, OpenCode uses the key saved
-with `/connect`. It is **not saved** anywhere: not in the sheet's remembered
-settings, not in the copied command (**Copy** never includes it), and it is
-cleared once the launch started and when the sheet closes. The broker hands it
-to the new session through a private file that the session deletes on reading
-it, never on a command line ([Launch secrets](terminal-broker.md#launch-secrets)).
-An employee whose session is still running is reused as it is, so it keeps the
-key it started with; terminate its session to relaunch it with a new one. A
-browser has no such field, since it cannot launch.
-
 **Advanced launch options** have an **Environment variables** field for any
-software: one `NAME=value` per line (for example `OPENCODE_DISABLE_FFF=1` or
-`OPENCODE_CONFIG_CONTENT={"snapshot":false}`), blank lines and `#` comments
+software: one `NAME=value` per line (for example `NO_COLOR=1` or
+`TOOL_CONFIG_CONTENT={"snapshot":false}`), blank lines and `#` comments
 skipped, the value taken literally after the first `=` (one pair of matching
 quotes around it is dropped). A name set twice keeps its last value, with a
 warning under the field. Names the shell, the terminal or Hivemind own (`PATH`,
 `HOME`, `TERM`, `TMUX`, `LD_*`, `DYLD_*`, `HIVEMIND_*` and the rest of the
-[denylist](terminal-broker.md#launch-environment)) and `OPENCODE_API_KEY` (use
-the key field) are refused, as are more than 32 variables, a value over 8 KiB
+[denylist](terminal-broker.md#launch-environment)) are refused, as are more than 32 variables, a value over 8 KiB
 or 32 KiB in all; the sheet names the line and the variable, never the value,
-and offers neither Copy nor a launch until it is fixed. The text is remembered
+and offers no launch until it is fixed. The text is remembered
 per software in this browser (the sheet says so under the field, with a
 reminder not to put secrets there) and comes back when that software is chosen
-again. **Copy** puts the variables before the command, each single-quoted
-(`cd -- '<path>' && NAME='value' opencode …`); a launch sends them beside the
-command instead, and the broker hands them to the new session through the same
-private file as the key, loaded before the `cd`, never on a command line or in
+again. The command preview shows the variables before the command, each single-quoted
+(`cd -- '<path>' && NAME='value' codex …`); a launch sends them beside the
+command, and the broker hands them to the new session through a
+private file, loaded before the `cd`, never on a command line or in
 tmux's environment
 ([Launch environment](terminal-broker.md#launch-environment)). **Resume same
 employees** gives each employee the variables kept for its software: the field's
@@ -257,7 +242,7 @@ the environment it started with.
 
 Each session is named `hm-<project>-<agent>`, or `hm-<project>-new-<n>` for a
 new agent whose name is not known yet. It starts in the workspace folder and
-runs the same command **Copy** would copy, in a login `zsh`, then stays open in
+runs the command the sheet previews, in a login `zsh`, then stays open in
 a login shell after the agent exits. The session's shell carries
 `HIVEMIND_TMUX_SESSION=<name>`, which the agent's `hivemind mcp` reports on
 join; the UI maps agents to sessions by that label
@@ -298,9 +283,8 @@ and opens it with Terminal.app, as if you had double-clicked it. The script
 deletes itself (`rm -f -- "$0"`), sets the window title and runs
 `exec tmux -L hivemind … attach-session -t =<name>`. The app builds that line
 itself; the page never supplies what the script runs. Opening a file with
-Terminal needs no Apple Events, so macOS does not ask for Automation permission
-(the pasted **Copy all** script, which drives Terminal with AppleScript, still
-does). Closing the window detaches it; the session keeps running.
+Terminal needs no Apple Events, so macOS does not ask for Automation permission.
+Closing the window detaches it; the session keeps running.
 
 Processes in the sessions are started by Hivemind Server.app, so macOS privacy
 prompts (for example for the Documents folder) name **Hivemind Server**.
@@ -337,9 +321,6 @@ trusted as the UI itself is. What limits this:
   bytes, a title of at most 200 characters and an absolute folder (`/…` or
   `~/…`). The broker checks everything again, and refuses a launch whose tmux
   command would pass 15 KiB (tmux itself stops at about 16 KiB).
-- A launch may carry only one secret, `OPENCODE_API_KEY`, of at most 512
-  printable ASCII characters without spaces; any other name drops the message.
-  It never reaches a command line or a log.
 - A launch's environment variables follow the
   [same rules as the sheet](terminal-broker.md#launch-environment) (at most 32,
   shell names off the denylist, values of at most 8 KiB without control

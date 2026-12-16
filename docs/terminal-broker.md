@@ -27,11 +27,7 @@ The channel uses the per-start instance secret, independently of Human
 cookies and agent bearer tokens:
 
 - `GET /api/launcher/next?timeoutMs=25000` long-polls one command.
-- `GET /api/launcher/approvals` reads pending approval cards for Server.app's
-  native notifications, including while Hivemind.app has no open window.
 - `POST /api/launcher/:id/result` reports `launched`, `killed`, or `failed`.
-- `POST /api/launcher/requests/:id/approve` and `/reject` decide a request.
-  Approval may include a replacement `templateId` in the same project.
 - `GET /api/launcher/accounts` reads the [account](accounts.md) catalog as
   launches carry it, and `POST /api/launcher/usage` stores up to 16 usage
   snapshots (a 64 KiB body; every other route but the next one takes at most
@@ -43,7 +39,8 @@ cookies and agent bearer tokens:
   once a host exists. A put wakes `next`: a launch or kill command for a host
   waits, queued, while that host is not online, and the commands behind it go
   first ([Launch](remote-hosts.md#launch)). A launch for a host carries `host`;
-  a kill stays `{id, kind, session}`.
+  a kill stays `{id, kind, session}`. A launch also waits, the same way, while
+  its template has no free slot ([Brain requests](worker-templates.md#brain-requests)).
 
 Each request carries `X-Hivemind-Timestamp` (Unix seconds), a 32-byte lowercase
 hex `X-Hivemind-Nonce`, and `X-Hivemind-Signature`. The signature is the hex
@@ -58,13 +55,8 @@ used nonces for the entire acceptance window, including future-dated
 timestamps. A server without an instance secret returns 404. Signing a
 request does not authenticate the server's answer: the Swift service also
 checks the existing instance-proof challenge before accepting commands.
-Ordinary browser pages can read pending requests with their Human session,
-but approval mutations travel through the verified native bridge and broker
-to this signed channel; an unverified page cannot send a sensitive approval
-operation.
-
-Server.app deduplicates Mac notifications by request ID. Activating one opens
-Hivemind.app's inbox through the narrowly validated `hivemind://inbox` URL.
+A request is queued when a brain makes it: there is no approval step, and no
+page or app decides a launch.
 
 Commands keep a stable ID across polling and Node restarts. Server.app writes
 a private journal entry before a broker side effect and records its result
@@ -98,7 +90,7 @@ The contract lives in `macos/Sources/HivemindKit`:
 | `TmuxCommand.swift` | Every tmux argv, the `list-sessions` parser and the tmux config text |
 | `TmuxLocator.swift` | Finding tmux |
 | `BrokerPaths.swift` | The socket, token and config paths, and `BrokerToken` |
-| `LaunchSecrets.swift` | A launch's secrets (`LaunchSecrets`, the OpenCode Go API key) and the private file that hands them, with its environment variables, to a session (`LaunchSecretStore`, `LaunchEnvironmentFile`); see [Launch secrets](#launch-secrets) |
+| `LaunchSecrets.swift` | The private file that hands a launch's environment variables and template secrets to a session (`LaunchSecretStore`, `LaunchEnvironmentFile`); see [Launch file](#launch-file) |
 | `LaunchEnvironment.swift` | A launch's environment variables (`LaunchEnvironment`: the rules, the denylist and the limits); see [Launch environment](#launch-environment) |
 | `LaunchAccount.swift` | A launch's [account](accounts.md) (`LaunchAccount`: its path rules, its variables and the names it controls); see [Launch environment](#launch-environment) |
 | `ShadowHome.swift`, `ShadowHomePreparing.swift`, `ClaudeLiveSessions.swift` | Building and checking a Codex or Claude shadow (`ShadowHome`, `ShadowLayout`, `FileShadowHomes`) and the open-transcript check; Codex's open-thread check is `CodexThreadLock` in `BrokerServer.swift` |
@@ -171,9 +163,7 @@ characters):
 
 - `hm-<project>-<agent>` for a named agent. With an unchanged project/name, a
   relaunch resolves to the same generated session (for example with **Resume same employees**).
-  Human renames keep the existing native label; a subsequent launch may generate a different name.
-  The fixed-agent panel uses reserved identity aliases to detect its verified live session and asks Human
-  to stop it before resuming. A rename alone does not rename or restart a native process.
+  The fixed-agent panel detects the agent's verified live session and asks Human to stop it before resuming.
   A launch that names the agent's running session (`session`, from
   `agent.terminalSession`) reuses that one instead, whatever its name, but
   only when the broker launched that session for the same project and for no
@@ -236,8 +226,8 @@ exec /bin/zsh -l" \
   server stores it and returns it as `agent.terminalSession` (see
   [The session label](#the-session-label)).
 - The two user options record the project and the agent for `sessions`.
-- A launch with [secrets](#launch-secrets),
-  [environment variables](#launch-environment) or an
+- A launch with [environment variables](#launch-environment),
+  [template secrets](#template-secrets) or an
   [account](accounts.md#choosing-an-account) that sets a variable starts its
   script with one line that loads them from a private file and deletes the
   file. Only the file's path is in the script; no value ever is. A launch with
@@ -342,7 +332,6 @@ A launch is:
 | `cwd` | absolute (`/…`), at most 1024 bytes, no NUL. The broker refuses a folder that is not a directory with `cwd-missing`. |
 | `command` | not blank, at most 8 KiB (8192 bytes), no NUL |
 | `session` | optional session name: the session this agent last reported (`agent.terminalSession`). When it is running and was launched for the same project and for no agent or this one, the launch reuses it, so an agent first launched as `hm-<project>-new-<n>` keeps that session on resume. Otherwise it is ignored: the broker never creates a session under a name the client picked. |
-| `secrets` | optional object of environment variables for the agent: `{"OPENCODE_API_KEY": "<key>"}`, the only name allowed. The value is 1–512 bytes of printable ASCII (`0x21`–`0x7E`: no space, tab, newline or NUL). Any other name, an empty object, a value that is not a string or breaks the rule refuses the whole frame with `bad-message`, and the error names the field, never the value. See [Launch secrets](#launch-secrets). |
 | `environment` | optional object of 1–32 environment variables for the agent, `{"NAME": "value", …}`: the Launch agent sheet's **Environment variables**. Each name matches `^[A-Za-z_][A-Za-z0-9_]{0,63}$` and is not on the [denylist](#launch-environment); each value is at most 8 KiB with no control character but tab (so no NUL, CR or LF), 32 KiB of `NAME=value` in all. Anything else refuses the whole frame with `bad-message`; the error names the field and, for a denied name, the variable, never a value. See [Launch environment](#launch-environment). |
 | `account` | optional object `{id, driver, label, homePath, shadowPath}`: the account the server resolved for this launch ([accounts](accounts.md)), every field a string. `driver` is `codex` or `claude`, `id` 1–64 bytes, `label` 1–80 characters and not blank; each path is `""` or follows the [path rules](accounts.md#an-account), and a `shadowPath` is not the shared tree. Paths travel as stored: the client never expands their `~/`. Anything else refuses the whole frame with `bad-message`, naming the field (`launches[0].account.homePath`). |
 | `host` | optional [remote host](remote-hosts.md#launch) id, a lowercase UUID from Server.app's hosts: the session starts on that host, over its connection. Absent or null: this Mac, as before hosts. Anything else refuses the whole frame with `bad-message` (`launches[0].host`). A host that is not configured or not ready fails that item alone (`internal`, `launches[i].host: … is offline`). |
@@ -411,42 +400,25 @@ never runs `kill-session`: the tmux server, its sessions and the agents in them
 keep running, and the next broker finds them. The broker logs to
 `~/Library/Logs/Hivemind/broker.log`, never with the token.
 
-## Launch secrets
+## Launch file
 
-The Launch agent sheet has an **OpenCode Go API key** field (see
-[Launch agent sheet](macos.md#terminals)). OpenCode's `opencode-go` and
-`opencode` (Zen) providers read their key from `OPENCODE_API_KEY`, so a key
-typed there reaches the agent as that variable, in that agent's session only.
-Hivemind never saves it: not in the page's storage, not in the Node server, not
-in the apps, not in tmux's environment, not in a log.
+A launch hands its session variables without putting a value on a command
+line: the sheet's [environment variables](#launch-environment), the variables
+of its [account](accounts.md#choosing-an-account) and, for a worker template,
+its [template secrets](#template-secrets). Hivemind never puts one in tmux's
+environment or in a log.
 
-On its way:
-
-1. **Page.** The key lives in the open sheet's state only, and is cleared once
-   a launch started and when the sheet closes. It goes into the launch as
-   `secrets: {OPENCODE_API_KEY: <key>}` (surrounding spaces trimmed) and never
-   into the copied command, a URL or a message. The page checks the value as
-   the broker does (`terminalSecretProblem`, `terminalSessionLaunchProblem` in
-   `web/native-bridge.ts`) and says what is wrong without quoting it.
-2. **App.** `terminal-launch` parses `secrets` strictly (`TerminalSessionLaunch`,
-   `LaunchSecrets`): only `OPENCODE_API_KEY`, a string of 1–512 printable ASCII
-   bytes without whitespace. Anything else drops the whole message. The app
-   passes it on in the broker's `launch`.
-3. **Broker.** The frame is checked again. `LaunchSecrets` prints as
-   `LaunchSecrets(OPENCODE_API_KEY: <redacted>)` in every description, debug
-   description and `dump`, so a launch that reaches a log shows no value; the
-   broker logs names, counts and paths only.
-4. **File.** For a session it is about to create, the broker writes one
+1. **File.** For a session it is about to create, the broker writes one
    `NAME=value` line per variable, the launch's
-   [environment variables](#launch-environment) first and then its secrets, to
-   a new file named `<random UUID>.env` in
+   [environment variables](#launch-environment) first and then the template's
+   secrets, to a new file named `<random UUID>.env` in
    `~/Library/Application Support/Hivemind/launch-secrets/`
    (`HivemindPaths.launchSecrets`, `LaunchSecretStore`). One launch, one file. The folder is created
    at `0700`, checked with `lstat` (a real folder, never a symlink, owned by the
    user) and tightened to `0700` if needed. The file is opened with
    `O_CREAT | O_EXCL | O_NOFOLLOW` and `fchmod`ed to `0600`, so it never
    replaces or follows anything already there.
-5. **Script.** The session's `zsh -lic` script starts with one line (shown
+2. **Script.** The session's `zsh -lic` script starts with one line (shown
    here folded) that loads the file:
 
    ```sh
@@ -469,8 +441,7 @@ On its way:
    terminal naming them. `builtin` and `/bin/rm`, because the shell is
    interactive and `~/.zshrc` aliases and functions apply. The two helper
    variables are `hivemind_*`, which no launch may set, and are unset after. A
-   file that cannot be read sets nothing and the launch goes on: OpenCode then
-   uses the key saved with `/connect`. The variables are exported in the
+   file that cannot be read sets nothing and the launch goes on. The variables are exported in the
    session's shell, so the agent and the login shell the session stays in
    afterwards have them. They are never in tmux's global or session environment
    (`tmux show-environment` does not list them): the only `-e` is
@@ -490,14 +461,13 @@ name meanwhile), the broker deletes it at once. Any file left in the folder for
 more than 10 minutes (`LaunchSecretStore.maxAge`), for example because a
 `~/.zshrc` exited early, is deleted when the broker starts and before every
 launch (`sweep`). A broker without a store (none in the app) refuses a launch
-with secrets or environment variables (`internal`) rather than start it
+with environment variables or a template (`internal`) rather than start it
 without them.
 
 **Reused sessions.** A launch that reuses a running session (the same agent's,
 or the `session` hint on **Resume same employees**) starts nothing, so its
-secrets are ignored and no file is written: that session keeps whatever key it
-started with. To give a running agent a new key, terminate its session and
-launch it again.
+variables are ignored and no file is written: that session keeps what it
+started with. To change it, terminate its session and launch it again.
 
 ## Launch environment
 
@@ -506,8 +476,8 @@ variables** field (see [Launch agent sheet](macos.md#terminals)): one
 `NAME=value` per line, for example
 
 ```text
-OPENCODE_DISABLE_FFF=1
-OPENCODE_CONFIG_CONTENT={"snapshot":false}
+NO_COLOR=1
+TOOL_CONFIG_CONTENT={"snapshot":false}
 ```
 
 Blank lines and lines starting with `#` are skipped, and leading spaces
@@ -527,36 +497,36 @@ in the app and the broker; both read the cases in
 | Variables | At most 32 |
 | One value | At most 8 KiB (UTF-8 bytes) |
 | In all | At most 32 KiB of `NAME=value` |
-| Denied | `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `PWD`, `OLDPWD`, `IFS`, `ENV`, `BASH_ENV`, `ZDOTDIR`, `CDPATH`, `FPATH`, `PS1`–`PS4`, `PROMPT_COMMAND`, `TERM`, `TMUX`, `TMUX_PANE`, `LD_*`, `DYLD_*`, `HIVEMIND_*` (Hivemind's own) and `OPENCODE_API_KEY` (the masked [OpenCode Go API key](#launch-secrets) field, which is never saved). Names are compared without case: zsh ties lowercase `path`, `cdpath` and `fpath` to the uppercase ones. |
+| Denied | `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `PWD`, `OLDPWD`, `IFS`, `ENV`, `BASH_ENV`, `ZDOTDIR`, `CDPATH`, `FPATH`, `PS1`–`PS4`, `PROMPT_COMMAND`, `TERM`, `TMUX`, `TMUX_PANE`, `LD_*`, `DYLD_*` and `HIVEMIND_*` (Hivemind's own). Names are compared without case: zsh ties lowercase `path`, `cdpath` and `fpath` to the uppercase ones. |
 
 The sheet names the line and the variable that broke a rule and never quotes a
-value; it offers neither Copy nor a launch until the field is fixed.
+value; it offers no launch until the field is fixed.
 
 **Where it is kept.** The field's text is remembered per software (the
 Software field, trimmed) in this browser's `localStorage`, under
 `hivemind-launch`, and comes back when that software is chosen again. It is
 never sent to the Node server. Because it is stored, the sheet says under the
-field not to put secrets there: the OpenCode Go API key has its own field.
+field not to put secrets there: a worker template keeps its secrets in the
+Keychain ([Template secrets](#template-secrets)).
 
-**In a browser** (no app), the copied command and its preview put the
-variables before the command, each value single-quoted:
+**The command preview** puts the variables before the command, each value
+single-quoted:
 
 ```sh
-cd -- '<path>' && OPENCODE_DISABLE_FFF='1' OPENCODE_CONFIG_CONTENT='{"snapshot":false}' opencode …
+cd -- '<path>' && NO_COLOR='1' TOOL_CONFIG_CONTENT='{"snapshot":false}' codex …
 ```
 
-That text is for a person to paste; nothing runs it. The apps copy the same
-text.
+That text is for a person to read; nothing runs it.
 
-**In the apps**, a launch carries the variables as `environment`, beside its
+**A launch** carries the variables as `environment`, beside its
 `command` and never in it. The app checks them again (`TerminalSessionLaunch`,
 `LaunchEnvironment`) and drops the whole `terminal-launch` if any is off; the
 broker checks the frame again and refuses it with `bad-message`.
 `LaunchEnvironment` prints as `LaunchEnvironment(NAME: <redacted>, …)` in every
 description, debug description and `dump`, and the broker logs names, counts
-and paths only. For a session it is about to create, the broker writes them,
-with any [secret](#launch-secrets), to the launch's private `0600` file, which
-the script loads before the `cd` and deletes (steps 4 and 5 above). They are
+and paths only. For a session it is about to create, the broker writes them
+to the launch's private `0600` file, which the script loads before the `cd`
+and deletes ([Launch file](#launch-file)). They are
 never in argv (tmux's or the shell's), never in `tmux -e` or tmux's
 environment, and never in the script text.
 
@@ -595,9 +565,8 @@ start with `~/` is used as written.
 `CODEX_SQLITE_HOME`, `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN` for Codex;
 `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
 `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` for Claude. A
-launch with an account may not carry one of them in its environment variables,
-its [secret](#launch-secrets) names or, for a template, its template secret
-names, compared without case, even when the account sets no variable. Such an
+launch with an account may not carry one of them in its environment variables
+or, for a template, its template secret names, compared without case, even when the account sets no variable. Such an
 item is refused alone: its `names` entry is `null`, and `errors` gets
 `{index, code: "bad-message", message: "launches[<i>].account: <NAME> is managed
 by the account <label>; remove it."}`. The message names the variable, never a
@@ -645,8 +614,8 @@ the Node server. `secrets.set`, `secrets.delete` and `secrets.list` are answered
 `secrets`: the template's secret **names**. No request returns a value.
 
 - **Rules** (`TemplateSecrets.swift`): `template` is a lowercase UUID (the server's template id); a `name` is an
-  environment variable name a launch may set ([Launch environment](#launch-environment) rules) or `OPENCODE_API_KEY`;
-  a `value` follows the [Launch secrets](#launch-secrets) rule (1–512 printable ASCII characters, no whitespace). A
+  environment variable name a launch may set ([Launch environment](#launch-environment) rules);
+  a `value` is 1–512 printable ASCII characters (`0x21`–`0x7E`), no whitespace. A
   template keeps at most 8 secrets; a ninth name is refused with `bad-message`, replacing a value is not. Errors name
   the field, never the value; `TemplateSecretValue` prints as `<redacted>`; the broker logs the template and the name.
 - **Vault** (`TemplateSecretVault`): the app passes `KeychainTemplateSecretVault`, one generic password per secret in
@@ -765,7 +734,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 
 | type | fields | notes |
 | --- | --- | --- |
-| `terminal-launch` | `id`?, `launches`: `[{project, agent, title, cwd?, command, session?, secrets?, environment?, template?, account?, host?}]`, `openInTerminal` boolean | `agent` is null for a new agent; `host` is a remote host's id ([Launch](remote-hosts.md#launch)), and with `openInTerminal` a launch on a host opens its window with the broker's `attach.command` line; `session` is the agent's `terminalSession` on resume. `secrets` is `{OPENCODE_API_KEY}` only ([Launch secrets](#launch-secrets)); `environment` follows the broker's rules ([Launch environment](#launch-environment)), and a message with anything off in either is dropped whole. `cwd` may be `~` or `~/…`, or absent for home; the app expands it. With `openInTerminal`, the app then opens a Terminal.app window attached to each session the broker returned, even if the page has moved on. At most 1 per second per window. |
+| `terminal-launch` | `id`?, `launches`: `[{project, agent, title, cwd?, command, session?, environment?, template?, account?, host?}]`, `openInTerminal` boolean | `agent` is null for a new agent; `host` is a remote host's id ([Launch](remote-hosts.md#launch)), and with `openInTerminal` a launch on a host opens its window with the broker's `attach.command` line; `session` is the agent's `terminalSession` on resume. `environment` follows the broker's rules ([Launch environment](#launch-environment)), and a message with anything off in it is dropped whole. `cwd` may be `~` or `~/…`, or absent for home; the app expands it. With `openInTerminal`, the app then opens a Terminal.app window attached to each session the broker returned, even if the page has moved on. At most 1 per second per window. |
 | `terminal-open` | `session` | Opens Terminal.app attached to a running session (the app checks with `sessions.list` first; a [remote host](remote-hosts.md#sessions-and-terminals)'s session runs the broker's `attach.command` line). No answer on success. At most 1 per second per window. |
 | `terminal-attach` | `id`?, `session`, `cols`, `rows` | Until `terminal-attached`, the page holds the viewer's resizes (the latest size) and keys (in order, at most 64 KiB, the oldest dropped beyond), and sends them once attached; held keys are discarded if the attach fails or the viewer leaves first |
 | `terminal-input` | `stream`, `data` base64 ≤64 KiB | `encodeTerminalInput` splits a paste into chunks |
@@ -941,13 +910,13 @@ that terminals are off in this window and offers no button.
 - **No shell built from strings.** Every tmux call is an argv array. The only
   shell text is the launch command itself, which is the agent's command by
   design, with the folder single-quoted before it, and before that the line
-  that loads a launch's secrets and environment variables from its
+  that loads a launch's environment variables and template secrets from its
   single-quoted file.
-- **No secret in argv or a log.** An OpenCode Go API key, and the sheet's
-  environment variables, travel in the launch message and a `0600` file that
+- **No secret in argv or a log.** The sheet's environment variables travel in
+  the launch message, and they and a template's secrets in a `0600` file that
   the session deletes on reading it, never in tmux's arguments, the script text
   or tmux's environment, and nothing prints a value
-  ([Launch secrets](#launch-secrets), [Launch environment](#launch-environment)). Whoever controls the page can
+  ([Launch file](#launch-file), [Launch environment](#launch-environment)). Whoever controls the page can
   of course read what the user types into it, as with any field. tmux format expansion and
   its `;` command separator are handled as described in
   [What tmux runs](#what-tmux-runs).

@@ -33,74 +33,41 @@ function fixture(t: TestContext) {
   return { hive, app, human, project, brain, worker, call };
 }
 
-test('Human identity edit reserves old names for resume, updates live labels and fences stale saves', async t => {
-  const f = fixture(t), old = f.worker.agent.name;
-  const dm = f.hive.channels.openDm(f.brain.agent, old);
-  const historic = f.hive.messages.postMessage(f.brain.agent, { channel: dm.id, body: `Hello ${old}` });
-  const task = f.hive.tasks.assign(f.brain.agent, { requestId: randomUUID(), worker: old, contract }).task;
-  const renamed = await f.call('PATCH', `/api/ui/agents/${f.worker.agent.id}/identity`,
-    { expectedRevision: 1, name: 'PanelWorker', seniority: 'senior', focus: 'identity work' });
-  assert.equal(renamed.status, 200, JSON.stringify(renamed.json));
-  assert.equal(renamed.json.agent.name, 'PanelWorker');
-  assert.equal(renamed.json.identityRevision, 2);
-  assert.equal(f.hive.identity.getAgentByName(old), null, 'former names are not addresses');
-  assert.equal(f.hive.identity.getAgentByName('PanelWorker')?.id, f.worker.agent.id);
-  assert.throws(() => f.hive.channels.openDm(f.brain.agent, old), status(404));
-  assert.throws(() => f.hive.identity.editIdentity(f.human, f.brain.agent.id, { expectedRevision: 1, name: old }), status(409),
-    'a former name stays reserved');
-  assert.equal(f.hive.channels.openDm(f.brain.agent, 'PanelWorker').id, dm.id);
-  assert.match(f.hive.channels.getChannel(dm.id).name, /PanelWorker/);
-  assert.equal(f.hive.messageQueries.getMessageById(historic.id).body, `Hello ${old}`, 'stored messages are not rewritten');
-  assert.equal(f.hive.tasks.view(f.brain.agent, task.id).workerName, 'PanelWorker');
-  assert.throws(() => f.hive.identity.editIdentity(f.human, f.worker.agent.id,
-    { expectedRevision: 1, focus: 'stale' }), status(409));
-  assert.throws(() => f.hive.identity.editIdentity(f.brain.agent, f.worker.agent.id,
-    { expectedRevision: 2, focus: 'forbidden' }), status(403));
-  const overview = await f.call('GET', `/api/ui/agents/${f.worker.agent.id}/overview`);
+test('Human identity edit changes focus and seniority, keeps the assigned name and fences stale saves', async t => {
+  const f = fixture(t), id = f.worker.agent.id, name = f.worker.agent.name;
+  const task = f.hive.tasks.assign(f.brain.agent, { requestId: randomUUID(), worker: name, contract }).task;
+  const renamed = await f.call('PATCH', `/api/ui/agents/${id}/identity`, { expectedRevision: 1, name: 'PanelWorker' });
+  assert.equal(renamed.status, 400, 'a name is not an identity field');
+  assert.equal(f.hive.identity.getAgent(id).name, name);
+  const edited = await f.call('PATCH', `/api/ui/agents/${id}/identity`,
+    { expectedRevision: 1, seniority: 'senior', focus: 'identity work' });
+  assert.equal(edited.status, 200, JSON.stringify(edited.json));
+  assert.equal(edited.json.agent.name, name);
+  assert.equal(edited.json.identityRevision, 2);
+  assert.throws(() => f.hive.identity.editIdentity(f.human, id, { expectedRevision: 1, focus: 'stale' }), status(409));
+  assert.throws(() => f.hive.identity.editIdentity(f.brain.agent, id, { expectedRevision: 2, focus: 'forbidden' }), status(403));
+  const overview = await f.call('GET', `/api/ui/agents/${id}/overview`);
   assert.equal(overview.status, 200, JSON.stringify(overview.json));
-  assert.deepEqual(overview.json.resumeAliases, [old]);
   assert.equal(overview.json.profile.type, 'fixed');
   assert.equal(overview.json.currentTask.task.id, task.id);
   assert.ok(overview.json.lifecycle.some((event: { kind: string }) => event.kind === 'identity_edited'));
-  const resumed = f.hive.identity.join({ role: 'worker', resumeName: old, seniority: 'junior' });
-  assert.equal(resumed.agent.id, f.worker.agent.id);
-  assert.equal(resumed.agent.name, 'PanelWorker');
+  const resumed = f.hive.identity.join({ role: 'worker', resumeName: name.toUpperCase(), seniority: 'junior' });
+  assert.equal(resumed.agent.id, id, 'resume matches the name without case');
+  assert.equal(resumed.agent.name, name);
   assert.equal(resumed.agent.seniority, 'senior', 'old launch arguments cannot reset Human seniority');
   assert.equal(resumed.agent.focus, 'identity work');
   assert.throws(() => f.hive.identity.agentByToken(f.worker.token), status(401));
 });
 
-test('alias promotion preserves every former name and case-insensitive collisions remain reserved', t => {
-  const f = fixture(t), id = f.worker.agent.id, original = f.worker.agent.name;
-  f.hive.identity.editIdentity(f.human, id, { expectedRevision: 1, name: 'PanelB' });
-  f.hive.identity.editIdentity(f.human, id, { expectedRevision: 2, name: 'PanelC' });
-  assert.throws(() => f.hive.identity.editIdentity(f.human, f.brain.agent.id,
-    { expectedRevision: 1, name: 'panelb' }), status(409));
-  f.hive.identity.editIdentity(f.human, id, { expectedRevision: 3, name: original });
-  assert.equal(f.hive.identity.getAgentByName(original)?.id, id);
-  assert.equal(f.hive.identity.getAgentByName('PanelB'), null);
-  assert.equal(f.hive.identity.getAgentByName('PanelC'), null);
-  assert.deepEqual(f.hive.management.overview(f.human, id).resumeAliases, ['PanelB', 'PanelC']);
-  for (const alias of ['panelb', 'panelc']) {
-    assert.equal(f.hive.identity.join({ role: 'worker', resumeName: alias }).agent.id, id);
-    assert.throws(() => f.hive.identity.editIdentity(f.human, f.brain.agent.id, { expectedRevision: 1, name: alias }), status(409));
-  }
-});
-
-test('Human edits a pending worker survive retarget and stale launch claim fields', t => {
+test('Human edits to a pending worker survive stale launch claim fields', t => {
   const f = fixture(t);
-  const first = f.hive.workerTemplates.create(f.human, f.project.id, { slug: 'first', spec: spec('junior', 'initial') });
-  const second = f.hive.workerTemplates.create(f.human, f.project.id, { slug: 'second', spec: spec('mid', 'retarget') });
-  const pending = f.hive.identity.reserve(f.brain.agent, first);
-  f.hive.identity.editIdentity(f.human, pending.agent.id, { expectedRevision: 1,
-    name: 'PendingPanel', seniority: 'senior', focus: 'human focus' });
-  const retargeted = f.hive.identity.retargetReservation(f.human, pending.agent.id, second);
-  assert.equal(retargeted.name, 'PendingPanel');
-  assert.equal(retargeted.seniority, 'senior');
-  assert.equal(retargeted.focus, 'human focus');
+  const template = f.hive.workerTemplates.create(f.human, f.project.id, { slug: 'first', spec: spec('junior', 'initial') });
+  const pending = f.hive.identity.reserve(f.brain.agent, template);
+  f.hive.identity.editIdentity(f.human, pending.agent.id, { expectedRevision: 1, seniority: 'senior', focus: 'human focus' });
   const claimed = f.hive.identity.join({ role: 'worker', claim: pending.ticket, project: f.project.slug,
     seniority: 'junior', focus: 'stale prompt' });
   assert.equal(claimed.agent.id, pending.agent.id);
+  assert.equal(claimed.agent.name, pending.agent.name);
   assert.equal(claimed.agent.seniority, 'senior');
   assert.equal(claimed.agent.focus, 'human focus');
 });
@@ -113,10 +80,9 @@ test('remove impact changes with a launch and closes task-bound work, job and na
   const initial = f.hive.management.removeImpact(f.human, requested.worker.id);
   assert.equal(initial.cancelled.count, 1);
   assert.equal(initial.pendingLaunch, true);
-  f.hive.launcherQueue.approve(f.human, requested.request.id);
-  assert.throws(() => f.hive.management.remove(f.human, requested.worker.id, { impactToken: initial.impactToken }), status(409));
   const dispatch = f.hive.launcherQueue.next('http://127.0.0.1:7520');
   assert.ok(dispatch && dispatch.kind === 'launch');
+  assert.throws(() => f.hive.management.remove(f.human, requested.worker.id, { impactToken: initial.impactToken }), status(409));
   const beforeSession = f.hive.management.removeImpact(f.human, requested.worker.id);
   f.hive.launcherQueue.result(dispatch.id, { status: 'launched', session: dispatch.session });
   assert.throws(() => f.hive.management.remove(f.human, requested.worker.id,

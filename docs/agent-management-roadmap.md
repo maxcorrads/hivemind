@@ -2,9 +2,9 @@
 
 Status: Phase T is in #275; A1 is in #281 → #282 → #283 → #285, with #284 integrated into #285. All remain unmerged. A2 is in #286 → #287 → #288. A3 is in #289 → #290. A4 is in #291 → #292, including Phase T #275. A5 is in #293 → #294. Phase 3 is in #295 → #296. T2 is in #297 → #298 (tool discovery and launch/config propagation). Updated 2026-09-27; the historical analysis below was written against `8f0e583` (#265).
 
-Removed since: rooms and channel contracts, notification subscriptions, worker capability cards and matching (`set_capabilities`, `worker_match_*`) and advisory claims (`preview_task_claim`). The sections below mention them as they were when each phase was written.
-
 This document is the single source of truth for a multi-phase effort: brains launch task-bound workers from Human-defined templates (automatically or after Human approval), Human follows every job and task with its progress and can pause, cancel or discuss it, and agents spend fewer tokens on Hivemind traffic. It is written so that work can resume from here alone, without the conversation that produced it. Each phase has its own GitHub issue; the tracking issue, #274, lists them all (see [Issues](#issues)).
+
+**Removed since.** Rooms and channel contracts, notification subscriptions, worker capability cards and matching (`set_capabilities`, `worker_match_*`) and advisory claims (`preview_task_claim`) were removed; the sections below mention them as they were when each phase was written. Three things this roadmap designed are gone too, and the sections below keep them only as the record of what was built: the per-brain **Approval** launch mode with its approval cards, notifications and `awaiting_approval`/`rejected` request states (every brain launches workers automatically); **agent rename** with its resume aliases (a name stays as assigned); and a launch's own `secrets` field. A plain browser no longer copies launch commands either: launching is the apps'. See [Worker templates](worker-templates.md) and [Identity lifecycle](identity-lifecycle.md) for how it works now.
 
 ## How to resume work
 
@@ -31,7 +31,7 @@ Taken by Human on 2026-09-27. Do not reopen them without a new Human decision.
 | --- | --- |
 | Platforms to optimize for | Hivemind.app on the Mac. The plain browser keeps working but cannot launch or approve launches. |
 | Who launches | **Hivemind Server.app** (always running in the menu bar), so launches and approvals work with no window open. The Node server never runs a command. |
-| What a brain may launch | Only **worker templates** Human defines per project: command (e.g. `codex2`, `opencode-hm`), model, effort, flags, environment variables, secrets, seniority and a "when to use" description. A brain picks a template and a task; it never supplies a command. |
+| What a brain may launch | Only **worker templates** Human defines per project: command (e.g. `codex`, `codex2`), model, effort, flags, environment variables, secrets, seniority and a "when to use" description. A brain picks a template and a task; it never supplies a command. |
 | Limits | A maximum number of concurrent instances **per template**. No other cap. |
 | Auto vs approval | A toggle **per brain**. A new brain starts in **Approval** mode. |
 | Approvals | In Hivemind.app on the Mac (card plus native notification). |
@@ -124,7 +124,7 @@ Where the waste is, in code:
 - Tasks are listed only per channel, in the channel's Tasks tab (`web/ChannelDesk.tsx`, `web/TaskCard.tsx`); `agentWork` gives one status line per agent. There is no cross-channel or cross-project task view.
 - Only the terminal broker inside Hivemind Server.app can start a terminal. Today it takes requests only from a page in Hivemind.app ([Terminal broker](terminal-broker.md)). The Node server has no terminal API.
 - Hivemind Server.app starts the Node server with a per-start instance secret (`HIVEMIND_INSTANCE_SECRET`, read and deleted by `src/server/instance-proof.ts`; kept by the app in memory and in the `0600` `server.json`). Only Hivemind Server.app and that server know it ([Verifying the server](macos.md#verifying-the-server)).
-- Launch secrets reach a session through a private `0600` file the session reads and deletes; today the only allowed secret name is `OPENCODE_API_KEY` (`LaunchSecrets.swift`).
+- A launch's environment variables and a template's secrets reach a session through a private `0600` file the session reads and deletes (`LaunchSecrets.swift`).
 
 ## Phases
 

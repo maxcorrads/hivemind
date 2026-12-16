@@ -146,10 +146,10 @@ struct RemoteFixture {
   var secrets: String { support + "/launch-secrets" }
   var state: String { home + "/.fake-tmux" }
 
-  func launch(_ agent: String? = "Atlas", cwd: String? = nil, command: String = "codex", secrets: LaunchSecrets? = nil,
+  func launch(_ agent: String? = "Atlas", cwd: String? = nil, command: String = "codex",
               environment: LaunchEnvironment? = nil, account: LaunchAccount? = nil, host: String? = fakeHost.id) throws -> BrokerLaunch {
     try BrokerLaunch(project: "acme", agent: agent, title: "Acme - \(agent ?? "new")", cwd: cwd ?? project, command: command,
-                     secrets: secrets, environment: environment, account: account, host: host)
+                     environment: environment, account: account, host: host)
   }
 
   /// The host's launch files.
@@ -196,8 +196,7 @@ struct RemoteHostLaunchTests {
     defer { r.remove() }
     await r.h.start()
     let (transport, connection) = await r.h.client()
-    let launch = try r.launch(secrets: LaunchSecrets(["OPENCODE_API_KEY": "sk-secret-value"]),
-                              environment: LaunchEnvironment(["TASK_ENV": "env-value"]))
+    let launch = try r.launch(environment: LaunchEnvironment(["TASK_ENV": "env-value", "TASK_TOKEN": "sk-secret-value"]))
     await r.h.send(connection, .launch([launch]), id: "go")
     #expect(transport.take().first == BrokerEventFrame(id: "go", .launched(names: [atlas], created: [atlas], errors: [])))
     #expect(r.h.tmux.calls("new-session").isEmpty, "nothing starts on this Mac")
@@ -205,7 +204,7 @@ struct RemoteHostLaunchTests {
     // The launch file: on the host, 0600, written from stdin; its values are on no command line.
     let files = r.launchFiles()
     try #require(files.count == 1)
-    #expect(r.read(files[0]) == "TASK_ENV=env-value\nOPENCODE_API_KEY=sk-secret-value\n")
+    #expect(r.read(files[0]) == "TASK_ENV=env-value\nTASK_TOKEN=sk-secret-value\n")
     #expect(mode(files[0]) == 0o600)
     #expect(mode(r.secrets) == 0o700)
     let argv = r.ssh.calls().joined(separator: "\n")

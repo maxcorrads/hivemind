@@ -100,7 +100,7 @@ export const AGENT_RULES = [
   { id: "brain.template-choice", roles: brain, rule: "Inspect enabled templates; choose by description and capacity only when a new worker is needed." },
   { id: "brain.one-task-bound-worker", roles: brain, rule: "Use request_worker for one task-bound worker per task with stable requestId; recover uncertain outcomes before retry." },
   { id: "brain.release-task-bound", roles: brain, rule: "Release an owned task-bound worker after its task is accepted-complete, cancelled or revised away." },
-  { id: "brain.no-mail-relaunch", roles: brain, rule: "Mail alone never creates or relaunches a worker; a brain request is subject to Human launch mode." },
+  { id: "brain.no-mail-relaunch", roles: brain, rule: "Mail alone never creates or relaunches a worker; only an explicit brain request_worker does." },
   { id: "brain.task-owner", roles: brain, rule: "Only the assigning brain revises a task or reviews its result (accepted/changes_requested)." },
   { id: "brain.ask-human", roles: brain, rule: "Ask @Human what is next when a cycle is done or when unsure." },
   { id: "brain.housekeeping", roles: brain, rule: "May search the project, create channels and set optional thread status." },

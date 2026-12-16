@@ -4,8 +4,6 @@ import Foundation
 public enum BundleID {
   public static let ui = "com.maxcorrads.hivemind"
   public static let server = "com.maxcorrads.hivemind.server"
-  /// The UI app's narrow route for opening its approval inbox.
-  public static let uiURLScheme = "hivemind"
   /// The server app's URL scheme (CFBundleURLTypes, written by build.sh).
   public static let serverURLScheme = "hivemind-server"
 }

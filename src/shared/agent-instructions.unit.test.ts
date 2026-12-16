@@ -170,7 +170,7 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "brain.template-choice": [{ where: "orders", phrase: "When a new worker is needed, inspect worker_templates and choose an enabled template by its description and capacity; do not request a template you do not need." }],
   "brain.one-task-bound-worker": [{ where: "orders", phrase: "Use request_worker for one task-bound worker per task. Pick one stable requestId and reuse the same requestId and payload after an uncertain response; inspect history or get_task when available before retrying." }],
   "brain.release-task-bound": [{ where: "orders", phrase: "After the task is accepted-complete, cancelled or revised away, call release_worker for the task-bound worker you own." }],
-  "brain.no-mail-relaunch": [{ where: "orders", phrase: "Incoming mail alone never creates or relaunches a worker session; request_worker is an explicit brain action subject to Human's launch mode." }],
+  "brain.no-mail-relaunch": [{ where: "orders", phrase: "Incoming mail alone never creates or relaunches a worker session; request_worker is an explicit brain action." }],
   "brain.task-owner": [{ where: "orders", phrase: "Only the assigning brain revises a task or reviews its result as accepted or changes_requested." },
     { where: "task_event", phrase: "Assigning brain: revise, review." }],
   "brain.ask-human": [{ where: "orders", phrase: "When a cycle of work is done, or you are unsure, ask @Human what is next." }],
