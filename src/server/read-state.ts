@@ -32,6 +32,11 @@ function sql(strings: TemplateStringsArray, ...values: Array<Fragment | SQLInput
 }
 const raw = (text: string): Fragment => ({ sql: text, params: [] });
 const inList = (values: readonly SQLInputValue[]): Fragment => ({ sql: values.map(() => "?").join(",") || "NULL", params: [...values] });
+/**
+ * The channels as one JSON parameter, for `IN (...)`: however many channels a reader sees, a statement binds them once
+ * and never reaches SQLite's 32,766 parameters (a `?` each did, a few channels sooner in the statements that bind more).
+ */
+const channelSet = (channelIds: readonly string[]) => sql`SELECT value FROM json_each(${JSON.stringify(channelIds)})`;
 const quoted = (values: readonly string[]): Fragment => ({ sql: values.map((value) => `'${value}'`).join(","), params: [] });
 const ATTENTION = quoted(ATTENTION_EVENT_TYPES);
 /** Task states after which nothing more is asked of anyone, and the job states that close a job. */
@@ -66,7 +71,6 @@ const unread = (actorId: string) => sql`m.author_id != ${actorId}
     OR (${asks} AND NOT EXISTS (SELECT 1 FROM task_events te WHERE te.message_id = m.id)))`;
 
 /**
-/**
  * The visible channels' messages with their archive state and the reader's receipts. Channels first, so each
  * channel's messages are read through `idx_messages_unread_cover`, which carries every column the predicates ask;
  * from seq `after` on only, when it is given.
@@ -75,7 +79,7 @@ const scope = (actorId: string, channelIds: readonly string[], after?: number) =
   LEFT JOIN channel_archives a ON a.channel_id = c.id
   JOIN messages m ON m.channel_id = c.id${after === undefined ? raw("") : sql` AND m.seq > ${after}`}
   LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
-  WHERE c.id IN (${inList(channelIds)})`;
+  WHERE c.id IN (${channelSet(channelIds)})`;
 
 /**
  * The same rows as `scope`, read newest first from the messages themselves (CROSS JOIN keeps them the outer loop, the
@@ -85,7 +89,7 @@ const scope = (actorId: string, channelIds: readonly string[], after?: number) =
 const recentScope = (actorId: string, channelIds: readonly string[], floor: number) => sql`FROM messages m CROSS JOIN channels c
   LEFT JOIN channel_archives a ON a.channel_id = c.id
   LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
-  WHERE m.seq > ${floor} AND +m.channel_id IN (${inList(channelIds)}) AND c.id = m.channel_id`;
+  WHERE m.seq > ${floor} AND +m.channel_id IN (${channelSet(channelIds)}) AND c.id = m.channel_id`;
 
 /**
  * Activity's every-entry page reads the latest `window` messages first when its channels have at least `history`
@@ -205,11 +209,8 @@ export class ReadState {
       const top = beforeSeq ?? this.stamp().readSeq + 1, floor = top - this.recent.window;
       // Worth it only when the channels have a page's worth of messages in the window (most quiet projects have none
       // there) and a long history to skip (a short one is read faster channel by channel). Both counts stop early.
-      // They take the channels as one JSON parameter: a `?` per channel in each would bind every channel twice, and
-      // SQLite refuses a statement past 32,766 parameters at half the channels the page itself (one `?` each) takes.
-      const channels = JSON.stringify(channelIds);
       const count = (above: number, most: number) => sql`(SELECT COUNT(*) FROM (SELECT 1 FROM messages INDEXED BY idx_messages_unread_cover
-        WHERE channel_id IN (SELECT value FROM json_each(${channels})) AND seq > ${above} AND seq < ${top} LIMIT ${most}))`;
+        WHERE channel_id IN (${channelSet(channelIds)}) AND seq > ${above} AND seq < ${top} LIMIT ${most}))`;
       const { recent, history } = this.all<{ recent: number; history: number }>(sql`SELECT ${count(floor, cap + 1)} AS recent,
         ${count(0, this.recent.history)} AS history`)[0]!;
       if (recent > cap && history >= this.recent.history) {
@@ -329,7 +330,7 @@ export class ReadState {
         CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id
         LEFT JOIN channel_archives a ON a.channel_id = c.id
         LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
-      WHERE q.answered_at IS NULL AND c.id IN (${inList(channelIds)})
+      WHERE q.answered_at IS NULL AND c.id IN (${channelSet(channelIds)})
         AND EXISTS (SELECT 1 FROM agents a WHERE a.id = q.asker_id AND ${raw(reachable)})
         AND ${unread(actorId)} AND (${this.reason(actorId)}) IS NOT NULL
       GROUP BY c.project_id`);

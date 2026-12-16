@@ -83,8 +83,9 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
     loadingOlder.current = null;
     if (!view || !key) { setInboxPage(null); setInboxBusy(false); return; }
     // Unread reloads on every read change, so it always lists what the badge counts.
-    // Activity keeps the pages already loaded and merges what the server says of all of them now (read flags, new
-    // entries): a read change (a receipt, an answer, Mark all read in another window) may touch an older page too.
+    // Activity reloads every page already loaded, down to its oldest entry, and takes what the server says of them now:
+    // a read change (a receipt, an answer, Mark all read in another window) may touch an older page too, and one that
+    // classifies entries again (Human joining a DM between agents) adds, removes or retypes entries anywhere in them.
     const fresh = reconnected.current !== reconnectTick;
     reconnected.current = reconnectTick;
     const merge = !view.unreadOnly && !fresh && pageRef.current?.key === key;
@@ -98,13 +99,17 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
         : activityThrough(view, through, loaded.length, load.signal)).then((pages) => {
         const page = pages[0]!;
         if (!load.valid() || !pages.every((each) => readCurrent(each, ticket))) return;
-        // Entries past the oldest one loaded stay for Load older.
-        const items = pages.flatMap((each) => each.items).filter((item) => through === undefined || item.message.seq >= through);
+        const items = pages.flatMap((each) => each.items);
         // What the server committed after reading the page came live meanwhile (a loaded list already took it in).
         const late = received.filter((item) => item.message.seq > page.readSeq);
         setInboxPage((previous) => {
-          if (merge && previous?.key === key)
-            return boundActivity({ ...previous, ...page, items: mergeActivity(previous.items, items), hasMore: previous.hasMore });
+          // The reload is the server's word on every entry it reached: of the loaded list only what came live after it
+          // stays. Entries it no longer lists leave, ones new past the oldest loaded entry come in up to what the view
+          // keeps, and Load older shows when the server has more.
+          if (merge && previous?.key === key) {
+            const live = previous.items.filter((item) => item.message.seq > page.readSeq);
+            return boundActivity({ ...previous, ...page, items: mergeActivity(live, items), hasMore: pages.at(-1)!.hasMore });
+          }
           const loaded: LoadedPage = { ...page, ...view, key, keep: Math.max(ACTIVITY_PAGE, page.items.length) };
           return boundActivity({ ...loaded, items: late.reduce((list, item) => receiveActivity(list, loaded, item), loaded.items) });
         });
