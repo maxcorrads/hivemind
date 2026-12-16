@@ -161,7 +161,7 @@ function messageReads(plan: string, sql: string): string[] {
   const bounded = /^SELECT COUNT\(\*\)[\s\S]*\bLIMIT \?\)$/.test(sql.trim());
   return plan.split("\n").filter(step => /\b(?:SCAN|SEARCH) (?:m|messages)\b/.test(step)).filter(step =>
     !/USING (?:INTEGER PRIMARY KEY \(rowid=\?\)|(?:COVERING )?INDEX sqlite_autoindex_messages_1 \(id=\?\))/.test(step) &&
-    !(bounded && /USING (?:COVERING )?INDEX idx_messages_channel_seq \(channel_id=\? AND seq<\?\)/.test(step)));
+    !(bounded && /USING (?:COVERING )?INDEX idx_messages_(?:channel_seq|unread_cover) \(channel_id=\? AND seq<\?\)/.test(step)));
 }
 
 test("a search of three characters or more reads the index, never a scan of messages", async t => {
@@ -199,7 +199,7 @@ test("a search of three characters or more reads the index, never a scan of mess
   }
   // The check itself catches an unbounded read: the scan of short terms walks the newest seqs.
   assert.notDeepEqual(messageReads("SEARCH m USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)", "SELECT 1"), []);
-  assert.notDeepEqual(messageReads("SEARCH m USING INDEX idx_messages_channel_seq (channel_id=? AND seq<?)", "SELECT 1 LIMIT ?"), []);
+  assert.notDeepEqual(messageReads("SEARCH m USING COVERING INDEX idx_messages_unread_cover (channel_id=? AND seq<?)", "SELECT 1 LIMIT ?"), []);
   // Short terms only cannot use the index: the scan walks the newest seqs and stops at the page.
   statements.length = 0;
   hive.messageQueries.searchMessages(human, { q: "ok", project: project.slug });
