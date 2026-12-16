@@ -41,9 +41,9 @@ test("sidebar rows: bold with a dot for unread, a number only for For you, a mut
   assert.match(muted, /^<div class="nav   muted">/, "muted: not bold");
   assert.doesNotMatch(muted, /unread-jump|unread-dot/, "muted: no dot");
   assert.match(muted, /general<span class="sr-only">, muted<\/span><\/span><\/button><svg[^>]*lucide-bell-off/);
-  // Named outright, so every browser reads the same name (Chromium spaced ", muted" off a name from the content).
+  // A muted row is named outright, so every browser reads the same name (Chromium spaced ", muted" off the content).
   assert.match(muted, /<button type="button" class="nav-open" aria-label="# general, muted">/);
-  assert.match(plain, /<button type="button" class="nav-open" aria-label="# general">/);
+  assert.match(plain, /<button type="button" class="nav-open">/, "others are named by their content");
   const mutedMention = row({ unread: 4, forYou: 1, muted: true });
   assert.match(mutedMention, /^<div class="nav   muted">/);
   assert.match(mutedMention, /<em>1<\/em>/, "a muted channel still numbers what is For you");
