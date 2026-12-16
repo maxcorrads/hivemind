@@ -41,6 +41,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.needsYouNotifier.install()
     model.needsYou.start()
     model.sessionReport.serverChanged()
+    model.pullRequests.serverChanged()
   }
 
   /// hivemind-server://start from Hivemind.app's connect screen, and
@@ -68,6 +69,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.usage.stop()
     model.needsYou.stop()
     model.sessionReport.stop()
+    model.pullRequests.stop()
     model.terminals.stop()
     let controller = model.controller
     guard controller.hasChild else {

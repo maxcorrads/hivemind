@@ -304,6 +304,20 @@ test("task rejects missing input, unknown operations and missing ids", async (t)
   assert.equal(calls.length, 0);
 });
 
+test("task watch-pr posts the pull request of a task, and refuses a bad one before contacting the hive", async (t) => {
+  const { calls, out } = harness(t, { ok: true, watch: { id: "w1", watching: true } });
+  await runCli(["task", "watch-pr", "--id", "t/1", "--repo", "Alpha/atlas", "--number", "12"]);
+  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), ["POST /api/agent/tasks/t%2F1/pull-requests"]);
+  assert.deepEqual(calls[0]!.body, { repo: "Alpha/atlas", number: 12 });
+  assert.equal(JSON.parse(out[0]!).watch.id, "w1");
+  for (const argv of [["task", "watch-pr", "--repo", "Alpha/atlas", "--number", "12"], ["task", "watch-pr", "--id", "t1", "--number", "12"],
+    ["task", "watch-pr", "--id", "t1", "--repo", "Alpha/atlas"]]) await assert.rejects(runCli(argv), /task watch-pr --id TASK_ID --repo OWNER\/REPO --number N/);
+  await assert.rejects(runCli(["task", "watch-pr", "--id", "t1", "--repo", "--force/atlas", "--number", "12"]), /Invalid request field: repo/);
+  await assert.rejects(runCli(["task", "watch-pr", "--id", "t1", "--repo", "Alpha/atlas", "--number", "12.5"]), /unsigned decimal integer/);
+  await assert.rejects(runCli(["task", "watch-pr", "--id", "t1", "--repo", "Alpha/atlas", "--number", "0"]), /Invalid request field/);
+  assert.equal(calls.length, 1);
+});
+
 test("ask posts a validated question set with a retry key, and refuses a bad one before contacting the hive", async (t) => {
   const question = { question: "Ship today?", header: "Release", options: [
     { label: "Ship", description: "Tag and publish" }, { label: "Hold", description: "Wait for the fix" }] };

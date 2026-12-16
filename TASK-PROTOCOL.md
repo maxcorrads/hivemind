@@ -167,6 +167,11 @@ hivemind task get --id TASK_ID
 hivemind task event --id TASK_ID --input event.json
 ```
 
+A pull request of the task is watched with `watch_pr` (HTTP `POST /api/agent/tasks/:id/pull-requests`, CLI
+`hivemind task watch-pr --id TASK_ID --repo OWNER/REPO --number N`), by its worker or assigning brain. What changes
+(checks finished, a conflict, a review, a merge or a close) is a system notice in the task thread to both, and changes
+no task state: see [Pull request watches](docs/pull-requests.md).
+
 ## Older clients
 
 No schema lists `executionId` (#218), and no response carries `jevAdvice`: the Jev

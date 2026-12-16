@@ -44,6 +44,9 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   get_task_timeline: READS,
   // An accepted review archives a task-bound worker and closes its terminal.
   task_event: writes({ destructive: true, repeatable: true }),
+  // Records a watch in the hive; the same call returns the same watch. Server.app's later reads of the pull request,
+  // with Human's own gh, change nothing there, so the call itself reaches nothing outside.
+  watch_pr: writes({ repeatable: true }),
   // Offers mail: it records the delivery and moves the inbox on.
   wait: writes(),
   ack_delivery: writes({ repeatable: true }),

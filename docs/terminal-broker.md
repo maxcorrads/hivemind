@@ -46,6 +46,9 @@ cookies and agent bearer tokens:
   and `GET /api/launcher/needs-you` long-polls what Hivemind Server.app notifies
   of: both for [Needs you](needs-you.md#what-serverapp-reports), sent by
   `SessionReportService` and `NeedsYouNotices` after the instance proof.
+- `GET /api/launcher/pull-requests` lists the [pull request watches](pull-requests.md) to read, and
+  `POST /api/launcher/pull-requests/:id` takes one read of `gh pr view` (a 16 KiB body): sent every 2 minutes by
+  `PullRequestWatchService` after the instance proof. Server.app runs `gh` itself; the Node server still runs nothing.
 
 Each request carries `X-Hivemind-Timestamp` (Unix seconds), a 32-byte lowercase
 hex `X-Hivemind-Nonce`, and `X-Hivemind-Signature`. The signature is the hex

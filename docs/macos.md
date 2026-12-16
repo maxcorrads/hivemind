@@ -48,6 +48,11 @@ Hivemind.app on Needs you with `hivemind://needs-you`. To know which sessions
 are still open, the app sends the server the terminal broker's session list
 whenever it changes ([What Server.app reports](needs-you.md#what-serverapp-reports)).
 
+It also reads the [pull requests that tasks watch](pull-requests.md): every 2
+minutes it runs `gh pr view` for each one with your own `gh` login (Hivemind
+stores no token) and sends the server a summary, which tells the task's thread
+what changed.
+
 A second status line, **Terminals: …**, shows the [terminal broker](terminal-broker.md):
 how many Hivemind tmux sessions run and how many are open in Hivemind.app, or
 "tmux not found (brew install tmux)", or why the broker could not start. The
@@ -427,6 +432,7 @@ server about hosts.
 | Host connections' control sockets | `~/Library/Application Support/Hivemind/ssh/` (`0700`), or `/tmp/hivemind-ssh-<uid>/` when that path is too long for a socket |
 | Host connections log | `~/Library/Logs/Hivemind/hosts.log` (**Show Hosts Log**) |
 | Needs you log (failed reports and polls, retried) | `~/Library/Logs/Hivemind/needs-you.log` |
+| Pull request watches log (refused reads, skipped watches) | `~/Library/Logs/Hivemind/pull-requests.log` |
 | Remote runtime, on each host | `~/Library/Application Support/Hivemind/remote/<version>/` there (`0700`) |
 
 Versions that had remote access for the removed iPhone and iPad app also left
@@ -504,6 +510,12 @@ The apps do not change the [Local Human security boundary](local-human-security.
   Hosts Log** does, and `hivemind://needs-you` only shows the Needs you view in
   Hivemind.app. No URL reconnects a host or ends a session: those go through the
   broker's socket.
+
+- **Pull request watches**: Hivemind Server.app runs `gh pr view` under your
+  `gh` login for the pull requests tasks watch, only for a listed watch whose
+  id, repository and number it checked, with an environment of its own and no
+  token from the app. Only a summary of each read reaches the server; see
+  [Pull request watches](pull-requests.md#security-notes).
 
 Anything that can already talk to the local server can still do so, exactly as
 before; see the threat model in the security document.

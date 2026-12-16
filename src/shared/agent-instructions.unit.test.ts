@@ -229,6 +229,8 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "task.receipt-vs-done": [{ where: "orders", phrase: "Receipt is not acceptance, and a submitted result is not accepted-complete until the assigning brain reviews it." }],
   "task.checks-unverified": [{ where: "orders", phrase: "Reported checks are claims Hivemind does not verify." },
     { where: "param", phrase: "0-8 checks you actually ran; Hivemind does not verify them." }],
+  "task.watch-pr": [{ where: "orders", phrase: "Waiting for a pull request's checks or reviews? Call watch_pr and keep waiting for mail: never block your turn on gh pr checks --watch or poll CI, and send no check-again-later messages." },
+    { where: "watch_pr", phrase: "posts in the task thread, to its worker and brain, when checks finish, on a conflict, a review, a merge or a close" }],
   "task.action-type": [{ where: "param", phrase: "Object with a literal type, e.g. {type:\"accept\"}" }, { where: "param", phrase: "never omit type or put JSON inside it." }],
   "task.dependencies": [{ where: "task_event", phrase: "accept, result and accepted review need immediate dependencies accepted-complete." }],
   "task.evidence-visible": [{ where: "param", phrase: "Evidence seqs both assigner and worker can already read; [] if unsure." }],

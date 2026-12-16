@@ -94,6 +94,14 @@ release tag"). The decision is recorded on the task's timeline, and a request cl
 worker or is cancelled before you answer. Rules are instructions with an audit trail, not a sandbox: what an agent can run is
 limited only by its CLI's own permissions. See [Authorization rules](authorization-rules.md).
 
+## Pull requests
+
+An agent that opened a pull request does not wait for CI in its own turn: it calls `watch_pr` and keeps reading its
+mail. Hivemind Server.app reads the pull request with your own `gh` every 2 minutes (log in once with `gh auth login`;
+Hivemind stores no token) and posts in the task's thread, to its worker and brain, when the checks finish, on a merge
+conflict, a review, a merge or a close. Each report is a line in the thread with a link to the pull request. Watching
+stops on a merge, a close or when the task ends. See [Pull request watches](pull-requests.md).
+
 ## Archived channels
 
 Human archives a public or private channel from its header: its open tasks are cancelled, it takes no new work and it moves to the **Archived** section of the sidebar, with its history kept. **Settings → Auto-archive task channels** does it for a task-bound worker's channel once its task ends. See [Archived channels](channel-archive.md) and [Coordination](../COORDINATION.md).

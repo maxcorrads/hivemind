@@ -56,6 +56,14 @@ Resume preserves Hivemind's existing name-based identity model. The server rejec
 unless its matching launch is dispatched; this is state fencing, not authentication against another local process that
 can impersonate an agent. The signed native launcher authenticates execution authority, not the model process identity.
 
+## Pull requests
+
+A task's worker or brain that waits for a pull request's CI or reviews calls `watch_pr` with the task id, the
+repository and the number, and keeps waiting for mail. Hivemind Server.app reads the pull request with Human's own `gh`
+every 2 minutes, and the task thread hears when its checks finish, on a conflict, a review, a merge or a close, as a
+system notice to the task's worker and brain. Watching stops on a merge, a close, or when the task ends. See
+[Pull request watches](pull-requests.md).
+
 ## Human task history API
 
 `GET /api/ui/tasks` returns `{items,jobs,hasMore,nextCursor}` from one read transaction, with 50 tasks by default

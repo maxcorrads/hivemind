@@ -80,6 +80,14 @@ Auto mode it can request enabled template workers within that template's
 cap. Per-template Keychain secrets remain confined to the native broker and
 its private launch file, never the Node database or HTTP responses.
 
+The same app reads the [pull requests that tasks watch](pull-requests.md) with
+Human's own `gh` login: a task's worker or brain names a repository and a
+number, never a command, and the app checks both before it runs
+`gh pr view`. A process that impersonates an agent can therefore have the state
+of a pull request that Human's `gh` can read (checks, conflicts, reviewers,
+merge) posted into a task thread that agent takes part in; nothing is written
+to GitHub, and no token or review text reaches the hive.
+
 POST/PUT/PATCH JSON media types must match `application/json` (parameters allowed),
 not a prefix such as `application/jsonp`. Only the exact POST file-upload routes
 are binary exceptions. DELETE retains its existing body-free contract. Preflights

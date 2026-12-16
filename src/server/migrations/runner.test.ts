@@ -135,10 +135,10 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   const rewritten = ["agents", "task_records", "projects"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
   // worker_templates (#276) adds an empty table, question_sets (#424) another, needs_you_policy (#423) a third (with
-  // needs_you_stalled's column) and authorization_rules (#425) a fourth.
+  // needs_you_stalled's column), authorization_rules (#425) a fourth and pull_request_watches (#466) two more.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "retired_agent_names", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
-    "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules"];
+    "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules", "pull_request_watches", "pull_request_events"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
@@ -161,6 +161,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.question_sets, [], "no message of an older hive is a question set");
   assert.deepEqual(after.rows.needs_you_policy, [], "Needs you starts with its default threshold");
   assert.deepEqual(after.rows.authorization_rules, [], "no project has authorization rules: nothing is allowed");
+  assert.deepEqual([after.rows.pull_request_watches, after.rows.pull_request_events], [[], []], "no pull request is watched");
   for (const [i, row] of afterAgents.entries()) {
     if (row.id === "human") assert.match(row.token_hash, /^[0-9a-f]{64}$/);
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");
@@ -618,6 +619,49 @@ test("needs_you_stalled adds the stalled threshold, unset: a saved disconnected 
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 600_000 }, "unset is the default");
   hive.needsYou.setSettings(hive.identity.getAgent("human"), { stalledAfterMs: 300_000 });
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 300_000 });
+});
+
+test("pull_request_watches adds two empty tables: a watch belongs to its task, once per pull request, and an event to its message", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "pull_request_watches")!.version;
+  assert.equal(version, 58);
+  inspect(file, db => {
+    db.exec("PRAGMA foreign_keys = ON");
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
+      INSERT INTO agents(id,name,role,token_hash,last_seen_at,created_at,project_id) VALUES('b','Brain','brain','hb',1,1,'p'),
+        ('w','Forge','worker','hw',1,1,'p');
+      INSERT INTO channels(id,name,type,created_by,created_at,project_id) VALUES('c','work','private','b',1,'p');
+      INSERT INTO messages(id,channel_id,author_id,body,kind,mentions,created_at) VALUES('t1','c','b','Task','chat','[]',1),
+        ('t2','c','b','Task','chat','[]',2),('m1','c','human','Checks failed','system','[]',3);
+      INSERT INTO task_records(id,channel_id,worker_id,dispatch_seq,received_at,snapshot) VALUES('t1','c','w',1,NULL,'{}'),
+        ('t2','c','w',2,NULL,'{}');`);
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["pull_request_watches"]);
+    assert.deepEqual(rowsOf(db), { ...before, pull_request_watches: [], pull_request_events: [] });
+
+    const watch = db.prepare("INSERT INTO pull_request_watches(id,task_id,repo,number,watcher_id,since) VALUES(?,?,?,?,'w',1)");
+    watch.run("a", "t1", "Alpha/atlas", 12);
+    assert.throws(() => watch.run("b", "t1", "alpha/ATLAS", 12), /UNIQUE constraint failed/, "once per pull request of a task, in any case");
+    assert.throws(() => watch.run("c", "missing", "Alpha/atlas", 12), /FOREIGN KEY constraint failed/, "a watch needs its task");
+    watch.run("d", "t2", "Alpha/atlas", 12);
+    assert.deepEqual({ ...db.prepare("SELECT failures, observed, ended_at FROM pull_request_watches WHERE id = 'a'").get() },
+      { failures: 0, observed: null, ended_at: null });
+    db.exec("INSERT INTO pull_request_events(message_id, event) VALUES('m1', '{}')");
+    assert.throws(() => db.exec("INSERT INTO pull_request_events(message_id, event) VALUES('missing', '{}')"), /FOREIGN KEY constraint failed/);
+    // What Server.app reads now comes from the partial index of the watches still running.
+    db.exec("UPDATE pull_request_watches SET ended_at = 5, end_reason = 'merged' WHERE id = 'd'");
+    assert.match(String(db.prepare("EXPLAIN QUERY PLAN SELECT id FROM pull_request_watches WHERE ended_at IS NULL ORDER BY checked_at").all()
+      .map(row => row.detail).join("\n")), /idx_pull_request_watches_active/);
+    db.exec("DELETE FROM task_records WHERE id = 't2'; DELETE FROM messages WHERE id = 'm1'");
+    assert.deepEqual(db.prepare("SELECT id FROM pull_request_watches").all().map(row => row.id), ["a"], "a watch goes with its task");
+    assert.deepEqual(db.prepare("SELECT * FROM pull_request_events").all(), [], "an event goes with its message");
+    rerunMigration(db, "pull_request_watches");
+    assert.deepEqual(db.prepare("SELECT id FROM pull_request_watches").all().map(row => row.id), ["a"], "running it again changes nothing");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

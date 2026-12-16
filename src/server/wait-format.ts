@@ -63,6 +63,7 @@ export function packWait(
     eventType: m.eventType,
     taskEvent: m.taskEvent,
     questionAnswer: m.questionAnswer,
+    pullRequest: m.pullRequest,
     recipientIds: m.recipientIds,
     // A task message's body is taskBody(taskEvent), and an answer's is answerBody: the header line is enough beside
     // the envelope or the structured answer.
