@@ -66,7 +66,7 @@ async function fixture(page: Page, inThread: boolean) {
         task = { id: root.id, channelId: a.id, assignerId: 'brain', assignerName: 'Brain', workerId: 'worker', workerName: 'Worker',
           revision: 2, contractVersion: 1, state: 'accepted', dispatchSeq: 1, receivedAt: 1, lastEventSeq: 90, updatedAt: 90,
           result: null, review: null, contract: { objective: 'Keep the confirmed reply visible', scope: [], nonGoals: [],
-            acceptanceCriteria: ['Confirmed reply visible'], dependencies: [], evidenceSeqs: [] } };
+            acceptanceCriteria: ['Confirmed reply visible'], evidenceSeqs: [] } };
         h.emit(kind, task);
       } else h.emit(kind, { channelId: a.id });
     },

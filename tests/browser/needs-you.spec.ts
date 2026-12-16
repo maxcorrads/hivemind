@@ -29,7 +29,7 @@ const view = (revision: string, withQuestion = true): NeedsYouView => ({
   hosts: [{ kind: "host", id: "host:h:unreachable:1", since: now - 600_000, host: { id: "h", label: "Build Mac" },
     problem: { kind: "unreachable", message: "The SSH connection timed out." } }],
   projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, moreQuestions: 0,
-    running: { tasks: 1, paused: 0, brains: 1, workers: 1, checkpoint: { taskId: "t1", channelId: room.id, workerName: "Forge",
+    running: { tasks: 1, brains: 1, workers: 1, checkpoint: { taskId: "t1", channelId: room.id, workerName: "Forge",
       objective: "Ship the settings page", nextAction: "Wire the form", savedAt: now - 300_000, stale: true } },
     items: [
       { kind: "blocked", id: "blocked:t1:4", since: now - 900_000, needed: "Which settings backend should I use?",

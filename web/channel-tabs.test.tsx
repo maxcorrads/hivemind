@@ -43,7 +43,7 @@ test('channel tabs, member stack and a mismatched thread link redirecting to its
   const room = hive.channels.createChannel(brain, { name: 'engineering', type: 'private', memberNames: [worker.name] });
   const task = hive.tasks.assign(brain, { requestId: 'tab-task', worker: worker.name, channel: room.id,
     contract: { objective: 'Pick the parser boundary', scope: ['src/parser'], nonGoals: [], acceptanceCriteria: ['Decision recorded'],
-      dependencies: [], evidenceSeqs: [] } }).task;
+      evidenceSeqs: [] } }).task;
   const dm = hive.channels.openDm(human, brain.name);
   // #224: a task thread of #engineering opened next to an unrelated DM.
   window.happyDOM.setURL(`http://localhost/#/c/${dm.id}/t/${task.id}`);

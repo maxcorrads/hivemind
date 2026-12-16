@@ -89,7 +89,7 @@ test('mounted Human App follows task review without offering generic task status
   const channel = hive.channels.createChannel(brain, { name: 'mounted-coordination', type: 'private', memberNames: [worker.name] });
   const initial = hive.tasks.assign(brain, { requestId: 'app-task', worker: worker.name, channel: channel.id,
     contract: { objective: 'Review the mounted fixture', scope: ['Fixture'],
-      nonGoals: [], acceptanceCriteria: ['Reviewed result'], dependencies: [], evidenceSeqs: [] } }).task;
+      nonGoals: [], acceptanceCriteria: ['Reviewed result'], evidenceSeqs: [] } }).task;
   window.happyDOM.setURL(`http://localhost/#/c/${channel.id}/t/${initial.id}`);
   const app = createApp(hive);
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {

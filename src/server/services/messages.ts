@@ -95,7 +95,7 @@ export class MessageService implements MessagePoster {
         | undefined;
       if (!root || root.channel_id !== ch.id) throw new HiveError(400, "Thread not in this channel");
     }
-    const trace = this.deps.timeline.prepare(actor, ch, { traceId: input.traceId, causeMessageId: input.causeMessageId }, input.threadId ?? null);
+    const trace = this.deps.timeline.prepare(actor, ch, { causeMessageId: input.causeMessageId }, input.threadId ?? null);
     const id = crypto.randomUUID();
     const t = now();
     const kind = input.kind ?? "chat";

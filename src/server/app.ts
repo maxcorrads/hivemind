@@ -297,7 +297,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const human = hive.identity.getAgent('human'), body = await requestJson(c.req.raw), channel = hive.channels.getChannel(c.req.param('id'));
     const originalBody = String(body.body ?? ''), threadId = body.threadId ?? null;
     const messageInput = { channel: channel.id, body: originalBody, requestId: body.requestId, threadId,
-      eventType: body.eventType, traceId: body.traceId, causeMessageId: body.causeMessageId, recipients: body.recipients,
+      eventType: body.eventType, causeMessageId: body.causeMessageId, recipients: body.recipients,
       attachmentIds: Array.isArray(body.attachmentIds) ? body.attachmentIds.map(String) : undefined };
     return c.json({ message: hive.messages.postMessage(human, messageInput) });
   });

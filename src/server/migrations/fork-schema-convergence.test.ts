@@ -52,11 +52,16 @@ function assertPreviousRowsPreserved(db: DatabaseSync, before: Record<string, un
     if (!kept.length) continue;
     const columns = Object.keys(kept[0] as object).filter(column => !DROPPED_COLUMNS[table]?.includes(column));
     const values = (row: unknown) => Object.fromEntries(columns.map(column => [column, (row as Record<string, unknown>)[column]]));
-    // permission_profiles gives a template saved before profiles the unmanaged one, and changes nothing else of it.
-    const expected = table !== "worker_templates" ? kept.map(values) : kept.map(row => {
+    // permission_profiles gives a template saved before profiles the unmanaged one, and changes nothing else of it;
+    // drop_task_pause_and_dependencies drops the removed dependencies from a task's contract.
+    const expected = table === "worker_templates" ? kept.map(row => {
       const template = values(row);
       return { ...template, spec: JSON.stringify({ ...JSON.parse(String(template.spec)), permissionProfile: "unmanaged" }) };
-    });
+    }) : table === "task_records" ? kept.map(row => {
+      const task = values(row), snapshot = JSON.parse(String(task.snapshot)) as { contract: Record<string, unknown> };
+      delete snapshot.contract.dependencies;
+      return { ...task, snapshot: JSON.stringify(snapshot) };
+    }) : kept.map(values);
     assert.deepEqual(current!.map(values), expected, `${table}: existing values preserved`);
   }
   const bot = db.prepare("SELECT removed_at, token_hash FROM agents WHERE id = 'fixture-bot'").get()!;

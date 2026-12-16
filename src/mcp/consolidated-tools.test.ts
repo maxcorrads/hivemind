@@ -67,7 +67,7 @@ test('real MCP: merged timeline, #name on invite/attach, legacy executionId and 
     assert.equal(hive.messageQueries.getMessageById(legacy.id).channelId, room.id);
 
     const task = hive.tasks.assign(brain.agent, { requestId: 'merged-task', worker: worker.agent.name, channel: room.id,
-      contract: { objective: 'Timeline', scope: [], nonGoals: [], acceptanceCriteria: ['Done'], evidenceSeqs: [], dependencies: [] } }).task;
+      contract: { objective: 'Timeline', scope: [], nonGoals: [], acceptanceCriteria: ['Done'], evidenceSeqs: [] } }).task;
     const timeline = await call('get_task_timeline', { taskId: task.id });
     assert.ok(Array.isArray(timeline.timeline.events));
     const exported = await call('get_task_timeline', { taskId: task.id, export: true });

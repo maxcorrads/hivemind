@@ -148,7 +148,14 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
       claim_hash: null, template_id: null, archived_at: null, reserved_by_brain_id: null,
       identity_revision: 1, seniority_overridden: 0, focus_overridden: 0, template_snapshot: null })),
     "every agent is kept, none removed, reserved or labelled with a terminal session");
-  assert.deepEqual(after.rows.task_records, before.rows.task_records!.map(row => ({ ...(row as object), job_id: null })));
+  // drop_task_pause_and_dependencies drops the removed dependencies from each task's contract; its events keep them.
+  const withoutDependencies = (snapshot: unknown) => {
+    const task = JSON.parse(String(snapshot)) as { contract: Record<string, unknown> };
+    delete task.contract.dependencies;
+    return JSON.stringify(task);
+  };
+  assert.deepEqual(after.rows.task_records, before.rows.task_records!.map(row =>
+    ({ ...(row as object), job_id: null, snapshot: withoutDependencies((row as { snapshot: unknown }).snapshot) })));
   assert.deepEqual(after.rows.projects, before.rows.projects!.map(row => ({ ...(row as object), max_permission_profile: "read-only" })),
     "every project is kept, with the narrowest permission maximum");
   assert.equal(after.rows.agent_name_aliases, undefined, "the resume aliases of the removed agent rename are dropped");
@@ -387,20 +394,19 @@ test("drop_unused_coordination keeps a room's stop: a confirmed stop cancels the
     rerunMigration(db, "drop_unused_coordination");
     assert.deepEqual(f.snapshots(), expected, "running it again changes nothing");
   });
-  // In the upgraded hive neither task is open work: a result is refused at the revision the worker last saw and at
-  // the current one, and only Human puts the paused task back where it was.
+  // In the upgraded hive the stopped task is no open work: a result is refused at the revision the worker last saw
+  // and at the current one. Task pause is gone since (drop_task_pause_and_dependencies): the task whose stop was only
+  // requested is back where the pause held it, and so is its job.
   const hive = open(t, file);
   const human = hive.identity.getAgent("human"), worker = hive.identity.getAgent("w");
   const result = (taskId: string, expectedRevision: number) => () => hive.tasks.event(worker, taskId, { requestId: `late-${taskId}-${expectedRevision}`,
     expectedRevision, action: { type: "result", result: { summary: "Late", artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } } });
-  for (const taskId of ["stopped", "requested"]) {
-    assert.throws(result(taskId, 2), /Task changed/);
-    assert.throws(result(taskId, 3), /Accept the current contract before submitting work/);
-  }
+  assert.throws(result("stopped", 2), /Task changed/);
+  assert.throws(result("stopped", 3), /Accept the current contract before submitting work/);
   assert.deepEqual(hive.tasks.get(human, "stopped").cancellation, { reason: "Stopped in its room before rooms were removed", at });
   assert.equal(hive.tasks.isOpenFor("stopped", "w"), false);
-  const resumed = hive.tasks.control(human, "requested", { requestId: crypto.randomUUID(), expectedRevision: 3, action: { type: "resume" } }).task;
-  assert.deepEqual([resumed.state, resumed.pause, resumed.revision], ["result_submitted", undefined, 4]);
+  const requested = hive.tasks.get(human, "requested");
+  assert.deepEqual([requested.state, Object.hasOwn(requested, "pause"), requested.revision], ["result_submitted", false, 4]);
   assert.equal(hive.jobs.get(human, "held").state, "active");
 });
 

@@ -306,23 +306,4 @@ export class WorkerOrchestration {
       return { enabled, archived: launches.filter(row => this.archiveTaskChannel(row.task_id, row.id)).length };
     });
   }
-
-  /** Grace expiry closes the native session but keeps the identity and task for explicit resume. */
-  stopForHardPause(taskId: string, workerId: string): void {
-    const row = this.db.prepare(`SELECT id FROM launch_requests WHERE task_id=? AND agent_id=?
-      ORDER BY requested_at DESC,rowid DESC LIMIT 1`).get(taskId, workerId) as { id: string } | undefined;
-    if (!row) throw new HiveError(409, "Hard pause requires a launched task-bound worker");
-    this.deps.launcherQueue.closeWorker(workerId);
-  }
-
-  /** Human may retry a failed native close; a queued or dispatched close is never duplicated. */
-  retryHardStop(taskId: string, workerId: string): void {
-    const row = this.db.prepare(`SELECT id FROM launch_requests WHERE task_id=? AND agent_id=?
-      ORDER BY requested_at DESC,rowid DESC LIMIT 1`).get(taskId, workerId) as { id: string } | undefined;
-    if (!row) throw new HiveError(409, "Hard pause has no worker session to close");
-    // Any session of the worker whose close failed: a relaunch's predecessor too.
-    const failed = this.deps.launcherQueue.failedCloses(workerId);
-    if (!failed.length) throw new HiveError(409, "Worker close is not failed; wait for its outcome");
-    for (const id of failed) this.deps.launcherQueue.kill(id);
-  }
 }

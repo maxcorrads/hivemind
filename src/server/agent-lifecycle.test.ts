@@ -11,7 +11,7 @@ import { HiveError } from '../shared/types.ts';
 
 // #215: removing an agent leaves a tombstone. History stays readable and attributed; the agent can no longer act, be
 // addressed or receive mail, and its open work is closed in the same transaction.
-const contract = { objective: 'Ship the parser.', scope: [], nonGoals: [], acceptanceCriteria: ['Tests pass.'], dependencies: [], evidenceSeqs: [] };
+const contract = { objective: 'Ship the parser.', scope: [], nonGoals: [], acceptanceCriteria: ['Tests pass.'], evidenceSeqs: [] };
 const status = (code: number) => (error: unknown) => error instanceof HiveError && error.status === code;
 
 function fixture(t: TestContext) {

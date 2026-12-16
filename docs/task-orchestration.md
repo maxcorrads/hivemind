@@ -5,33 +5,30 @@ A job groups the tasks belonging to one Human request. A brain opens it with `jo
 Subsequent requests use `job: {id}`. The origin must be a Human message visible to that brain in its project. Human
 sees all jobs; a brain sees only its own. Job metadata never grants access to a private conversation.
 
-Task changes update job counts and state in the same transaction: active work wins, then paused work; once every task
+Task changes update job counts and state in the same transaction: a job with unfinished work is active; once every task
 is terminal the job is done or cancelled. Human can close a settled job; a closed job cannot receive another task.
 Migration 36 adds `jobs`, its request ledger `job_events`, task job links and the launch attempt kind.
 
 ## Human actions
 
 `POST /api/ui/tasks/:id/control` accepts `requestId`, `expectedRevision` and an `action` object. Exact retries return
-one committed result; a stale revision requires reloading the task. These actions also enter the task thread so the
-brain and worker receive them through normal delivery.
+one committed result; a stale revision requires reloading the task. The action enters the task thread so the brain and
+worker receive it through normal delivery.
 
-- `{type:"pause", mode:"soft"}` asks the worker to checkpoint and stop task work. The session stays open.
-- `{type:"pause", mode:"hard"}` asks for a checkpoint, then queues session closure after a durable 30-second grace
-  period. This requires a joined task-bound worker. A checkpoint is still accepted while paused. The deadline survives
-  a Node restart and the 15-second sweep processes it. Stopping a session does not prove a checkpoint was saved.
-  If native closure fails, another explicit hard-pause action retries the stop; the sweep never retries it silently.
-- `{type:"resume"}` resumes a soft pause immediately. For a hard pause it requires confirmed session closure and
-  creates a new launch attempt for the same identity, using its template.
-  The worker rereads its handoff. A failed resume remains paused for explicit retry.
 - `{type:"cancel", reason}` cancels immediately. A task-bound worker is archived and its session is queued for closure;
   a fixed worker receives the event and remains an available identity.
+
+Cancel is Human's one task control. Pause (soft or hard), resume and the hard stop were removed (#474): none was used.
+The server refuses them, their events stay readable in a task's thread, and migration 58 puts a task Human had paused
+back in the state its pause held ([Storage and backup](storage-and-backup.md)). A job is never paused any more.
 
 An accepted result also archives and closes its task-bound worker automatically. Archive preserves history with an
 `(archived)` label, removes the identity from the roster and rejects old tokens and ordinary resume-by-name. Template
 capacity remains occupied while native cleanup is uncertain. No new mail or presence event relaunches a worker.
 
-The Node process stores intent; only Hivemind Server.app executes a launch or kill. Resume attempts have no claim ticket
-(the stored ticket hash is empty) and use the existing identity. Signed channel, native journal, private template
+The Node process stores intent; only Hivemind Server.app executes a launch or kill. A relaunch
+([Permissions](worker-templates.md#permissions)) has no claim ticket (the stored ticket hash is empty) and uses the
+existing identity. Signed channel, native journal, private template
 secrets and at-most-once crash handling follow [Terminal broker](terminal-broker.md).
 
 ## Activity, presence and terminals
@@ -52,9 +49,9 @@ polls the separate nav-status endpoint. Its pure `agentRuntime` selector keeps s
 terminal evidence: an unavailable broker means unknown session state, not a stopped session. Reported terminal labels
 remain display metadata and never give the Node server permission to execute a command.
 
-Resume preserves Hivemind's existing name-based identity model. The server rejects an ordinary resume while hard-paused
-unless its matching launch is dispatched; this is state fencing, not authentication against another local process that
-can impersonate an agent. The signed native launcher authenticates execution authority, not the model process identity.
+Resume preserves Hivemind's existing name-based identity model: this is not authentication against another local process
+that can impersonate an agent. The signed native launcher authenticates execution authority, not the model process
+identity.
 
 ## Human task history API
 
@@ -82,6 +79,5 @@ The checkpoint is shown with the worker that saved it and the objective it was s
 the task was revised or reassigned when it was (the same freshness as `get_handoffs`).
 
 Traffic is the worker's API response-byte counter since this server started, including archived workers. It is neither
-per-task usage nor model token consumption and is unavailable after a restart until new traffic is measured. Unknown
-control outcomes retain their request ID; check status before retrying. A failed native closure offers an explicit retry
-and never silently launches another worker.
+per-task usage nor model token consumption and is unavailable after a restart until new traffic is measured. An unknown
+cancel outcome retains its request ID; check status before retrying.

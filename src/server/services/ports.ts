@@ -63,7 +63,6 @@ export type PostMessageInput = {
   kind?: Message["kind"];
   eventType?: Message["eventType"];
   control?: ControlAction | null;
-  traceId?: string;
   causeMessageId?: string;
   attachmentIds?: string[];
   recipients?: string[];
@@ -97,15 +96,14 @@ type Poster<K extends keyof MessagePoster> = { readonly messages: Pick<MessagePo
 /** Channel id sets that coordination queries filter their own tables by. */
 type ChannelScopes = { readonly channels: Pick<ChannelService, "channelIdsIn"> };
 
-export type TaskCoordinationDeps = Core & Channels;
 /** Coordination records insert their own message (and thread root) inside their transaction. */
 type CoordinationWriter<K extends "insertCoordinationMessage" | "ensureThread"> = { readonly messages: Pick<MessageService, K> };
 
-export type TaskStoreDeps = TaskCoordinationDeps & ChannelScopes & Agents & Messages<"getMessageById" | "getVisibleMessage"> &
+export type TaskStoreDeps = Core & Channels & ChannelScopes & Agents & Messages<"getMessageById" | "getVisibleMessage"> &
   Poster<"publishTaskMessage"> & CoordinationWriter<"insertCoordinationMessage" | "ensureThread"> & {
     readonly messages: Pick<MessageService, "moveTaskThread">;
-    readonly launcherQueue: Pick<LauncherQueue, "createResume" | "boundTaskId">;
-    readonly workerOrchestration: Pick<WorkerOrchestration, "archiveFinishedTask" | "stopForHardPause" | "retryHardStop">;
+    readonly launcherQueue: Pick<LauncherQueue, "boundTaskId">;
+    readonly workerOrchestration: Pick<WorkerOrchestration, "archiveFinishedTask">;
     readonly jobs?: { syncForTask(taskId: string): void };
     readonly channels: { openDm(actor: Agent, otherName: string): Channel };
     readonly messageQueries: Pick<MessageQueries, "hasNewerInThread">;

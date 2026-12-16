@@ -123,7 +123,7 @@ test("the upgrade moves Approval brains to automatic launches, queues waiting re
   assert.ok(second.command.includes(waiting.ticket));
   assert.equal(hive.launcherQueue.get(waiting.id).state, "launching");
   const requested = hive.workerOrchestration.request(brain, { requestId: randomUUID(), template: "t1",
-    contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] } });
+    contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], evidenceSeqs: [] } });
   assert.equal(requested.request.state, "approved");
 });
 

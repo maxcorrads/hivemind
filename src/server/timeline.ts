@@ -24,10 +24,11 @@ export class TimelineStore {
     this.prune();
   }
 
-  prepare(actor: Agent, channel: Channel, raw: { traceId?: unknown; causeMessageId?: unknown }, threadId: string | null) {
+  /** A message's trace is its thread's: a reply follows its root, a root starts its own. */
+  prepare(actor: Agent, channel: Channel, raw: { causeMessageId?: unknown }, threadId: string | null) {
     const parsed = traceMetadataSchema.safeParse(raw);
     if (!parsed.success) throw new HiveError(400, 'Invalid trace metadata');
-    const traceId = parsed.data.traceId ?? threadId ?? null;
+    const traceId = threadId;
     if (parsed.data.causeMessageId) {
       const cause = this.deps.messageQueries.getMessageById(parsed.data.causeMessageId);
       const causeChannel = this.deps.channels.getChannel(cause.channelId);

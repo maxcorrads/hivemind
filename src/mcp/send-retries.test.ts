@@ -75,9 +75,6 @@ test("CLI and MCP preserve send keys and uploaded IDs across lost replies and pr
   await call("react", { seq: a.seq, emoji: "👍" });
   await call("react", { seq: a.seq, emoji: "👍" });
   assert.equal(countRows(hive, "reactions", { message_id: a.id }), 1);
-  await call("react", { seq: a.seq, emoji: "👍", present: false });
-  await call("react", { seq: a.seq, emoji: "👍", present: false });
-  assert.equal(countRows(hive, "reactions", { message_id: a.id }), 0);
   const attached = { channel: dm.id, path: file, body: "MCP file", requestId: "mcp-attachment" };
   const af = await call("attach", attached), bf = await call("attach", attached);
   assert.equal(af.id, bf.id); assert.equal(uploads, 2); assert.equal(messages.length, 3);

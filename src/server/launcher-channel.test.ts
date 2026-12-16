@@ -146,14 +146,15 @@ test("signed launch wire omits an empty template environment and keeps nonempty 
   assert.equal("environment" in withoutEnvironment, false);
 });
 
-test("signed resume wire also omits an empty template environment", async t => {
+test("signed relaunch wire also omits an empty template environment", async t => {
   const f = fixture(t), target = "/api/launcher/next?timeoutMs=0";
+  f.hive.projects.updateProject(f.human, f.project.slug, { maxPermissionProfile: "development" });
   const template = f.hive.workerTemplates.create(f.human, f.project.id,
-    { slug: "no-variables", spec: { ...spec(), environment: {} } });
+    { slug: "no-variables", spec: { ...spec(), environment: {}, permissionProfile: "read-only" } });
   const brain = f.hive.identity.getAgent(f.brain.id);
   const requested = f.hive.workerOrchestration.request(brain, { requestId: randomUUID(), template: template.slug,
     contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"],
-      dependencies: [], evidenceSeqs: [] } });
+      evidenceSeqs: [] } });
   const claim = (await (await f.signed("GET", target)).json() as { command: Record<string, unknown> }).command;
   assert.equal(claim.kind, "launch");
   assert.equal("environment" in claim, false);
@@ -161,20 +162,21 @@ test("signed resume wire also omits an empty template environment", async t => {
   assert.ok(ticket);
   assert.equal((await f.signed("POST", `/api/launcher/${claim.id}/result`,
     { status: "launched", session: claim.session })).status, 200);
-  f.hive.identity.join({ role: "worker", claim: ticket });
+  const worker = f.hive.identity.join({ role: "worker", claim: ticket }).agent;
 
-  const task = () => f.hive.tasks.get(f.human, requested.task.id);
-  const pause = f.hive.tasks.control(f.human, requested.task.id,
-    { requestId: randomUUID(), expectedRevision: task().revision, action: { type: "pause", mode: "hard" } });
-  f.hive.tasks.sweepHardPauses(pause.task.pause!.graceUntil!);
+  const event = (action: unknown) => f.hive.tasks.event(worker, requested.task.id,
+    { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, requested.task.id).revision, action });
+  event({ type: "accept" });
+  event({ type: "block", needed: "git push was refused by the sandbox", reason: "permission" });
+  await f.hive.workerOrchestration.relaunch(brain, { requestId: randomUUID(), worker: worker.name, permissionProfile: "development" },
+    async () => ({}));
   const kill = (await (await f.signed("GET", target)).json() as { command: Record<string, unknown> }).command;
   assert.equal(kill.kind, "kill");
   assert.equal((await f.signed("POST", `/api/launcher/${kill.id}/result`, { status: "killed" })).status, 200);
-  f.hive.tasks.control(f.human, requested.task.id,
-    { requestId: randomUUID(), expectedRevision: task().revision, action: { type: "resume" } });
-  const resume = (await (await f.signed("GET", target)).json() as { command: Record<string, unknown> }).command;
-  assert.equal(resume.kind, "launch");
-  assert.equal("environment" in resume, false);
+  const relaunch = (await (await f.signed("GET", target)).json() as { command: Record<string, unknown> }).command;
+  assert.equal(relaunch.kind, "launch");
+  assert.match(String(relaunch.command), new RegExp(`resume=${worker.name}`));
+  assert.equal("environment" in relaunch, false);
 });
 
 test("missing, corrupt and non-private escrow keys fail closed while a command is pending", async t => {
@@ -410,7 +412,7 @@ test("a queued launch runs the command its account names, for a template, a brai
   assert.ok(alias.command.startsWith("HIVEMIND_ROLE='worker' codex2 -m gpt-6-sol "));
   assert.equal("account" in alias, false);
 
-  // A brain's own request, on a remote host, then its resume there: the Claude account's command, with Claude's flags.
+  // A brain's own request, on a remote host: the Claude account's command, with Claude's flags.
   const claude = f.hive.accounts.create(f.human, { driver: "claude", label: "Claude work", homePath: "", shadowPath: "", command: "/opt/tools/claude-work" });
   const host = catalogHost(1, { online: true }), target = "/api/launcher/next?timeoutMs=0";
   assert.equal((await f.signed("PUT", "/api/launcher/hosts", { hosts: [host] })).status, 200);
@@ -418,7 +420,7 @@ test("a queued launch runs the command its account names, for a template, a brai
     { slug: "claude-remote", spec: { ...spec(8), software: "claude", model: "opus", environment: {}, hostId: host.id } });
   const brain = f.hive.identity.getAgent(f.brain.id);
   const requested = f.hive.workerOrchestration.request(brain, { requestId: randomUUID(), template: remote.slug,
-    contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] } });
+    contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], evidenceSeqs: [] } });
   const claim = (await (await f.signed("GET", target)).json() as { command: Record<string, any> }).command;
   assert.equal(claim.host, host.id);
   assert.ok(String(claim.command).startsWith(`HIVEMIND_ROLE='worker' /opt/tools/claude-work ${CLAUDE_SETTINGS_FLAG} --model opus --effort high --mcp-config '`),
@@ -428,24 +430,7 @@ test("a queued launch runs the command its account names, for a template, a brai
   const ticket = /hmc_[0-9a-f]{48}/.exec(String(claim.command))?.[0];
   assert.ok(ticket);
   assert.equal((await f.signed("POST", `/api/launcher/${claim.id}/result`, { status: "launched", session: claim.session })).status, 200);
-  f.hive.identity.join({ role: "worker", claim: ticket });
-
-  const task = () => f.hive.tasks.get(f.human, requested.task.id);
-  const pause = f.hive.tasks.control(f.human, requested.task.id,
-    { requestId: randomUUID(), expectedRevision: task().revision, action: { type: "pause", mode: "hard" } });
-  f.hive.tasks.sweepHardPauses(pause.task.pause!.graceUntil!);
-  const kill = (await (await f.signed("GET", target)).json() as { command: Record<string, any> }).command;
-  assert.equal(kill.kind, "kill");
-  assert.equal((await f.signed("POST", `/api/launcher/${kill.id}/result`, { status: "killed" })).status, 200);
-  // Human renames the command meanwhile: the resume runs what the account names now.
-  f.hive.accounts.update(f.human, claude.id, { expectedRevision: 1, command: "claude-work" });
-  f.hive.tasks.control(f.human, requested.task.id, { requestId: randomUUID(), expectedRevision: task().revision, action: { type: "resume" } });
-  const resume = (await (await f.signed("GET", target)).json() as { command: Record<string, any> }).command;
-  assert.equal(resume.kind, "launch");
-  assert.equal(resume.host, host.id);
-  assert.ok(String(resume.command).startsWith(`HIVEMIND_ROLE='worker' claude-work ${CLAUDE_SETTINGS_FLAG} --model opus `));
-  assert.match(String(resume.command), /resume=/, "a resume prompt");
-  assert.equal(resume.account.command, "claude-work");
+  assert.equal(f.hive.identity.join({ role: "worker", claim: ticket }).agent.id, requested.worker.id);
 });
 
 test("a launch that cannot start yet picks no account: the policy's turn is not spent", async t => {
@@ -715,16 +700,17 @@ test("a host's launch context is its remote runtime on the agent forward, and na
   assert.throws(() => remoteHivemindMcp("../x"), /cannot name a remote runtime/);
 });
 
-test("a resume goes back to the host its worker ran on, even after the template moved to another", async t => {
+test("a relaunch goes back to the host its worker runs on, with the Hivemind MCP on its command line", async t => {
   const f = fixture(t), target = "/api/launcher/next?timeoutMs=0";
-  const first = catalogHost(1, { online: true }), second = catalogHost(2, { online: true });
-  assert.equal((await f.signed("PUT", "/api/launcher/hosts", { hosts: [first, second] })).status, 200);
+  const first = catalogHost(1, { online: true });
+  assert.equal((await f.signed("PUT", "/api/launcher/hosts", { hosts: [first] })).status, 200);
+  f.hive.projects.updateProject(f.human, f.project.slug, { maxPermissionProfile: "development" });
   const template = f.hive.workerTemplates.create(f.human, f.project.id,
-    { slug: "remote", spec: { ...spec(), environment: {}, hostId: first.id } });
+    { slug: "remote", spec: { ...spec(), environment: {}, hostId: first.id, permissionProfile: "read-only" } });
   const brain = f.hive.identity.getAgent(f.brain.id);
   const requested = f.hive.workerOrchestration.request(brain, { requestId: randomUUID(), template: template.slug,
     contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"],
-      dependencies: [], evidenceSeqs: [] } });
+      evidenceSeqs: [] } });
   const claim = (await (await f.signed("GET", target)).json() as { command: Record<string, unknown> }).command;
   assert.equal(claim.host, first.id);
   const remoteMcp = `-c 'mcp_servers.hivemind.command="/bin/sh"'`;
@@ -732,21 +718,21 @@ test("a resume goes back to the host its worker ran on, even after the template 
   const ticket = /hmc_[0-9a-f]{48}/.exec(String(claim.command))?.[0];
   assert.ok(ticket);
   assert.equal((await f.signed("POST", `/api/launcher/${claim.id}/result`, { status: "launched", session: claim.session })).status, 200);
-  f.hive.identity.join({ role: "worker", claim: ticket });
-  f.hive.workerTemplates.update(f.human, template.id, { expectedRevision: template.revision, spec: { ...template.spec, hostId: second.id } });
+  const worker = f.hive.identity.join({ role: "worker", claim: ticket }).agent;
 
-  const task = () => f.hive.tasks.get(f.human, requested.task.id);
-  const pause = f.hive.tasks.control(f.human, requested.task.id,
-    { requestId: randomUUID(), expectedRevision: task().revision, action: { type: "pause", mode: "hard" } });
-  f.hive.tasks.sweepHardPauses(pause.task.pause!.graceUntil!);
+  const event = (action: unknown) => f.hive.tasks.event(worker, requested.task.id,
+    { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, requested.task.id).revision, action });
+  event({ type: "accept" });
+  event({ type: "block", needed: "git push was refused by the sandbox", reason: "permission" });
+  await f.hive.workerOrchestration.relaunch(brain, { requestId: randomUUID(), worker: worker.name, permissionProfile: "development" },
+    async () => ({}));
   const kill = (await (await f.signed("GET", target)).json() as { command: Record<string, unknown> }).command;
   assert.equal(kill.kind, "kill");
   assert.equal((await f.signed("POST", `/api/launcher/${kill.id}/result`, { status: "killed" })).status, 200);
-  f.hive.tasks.control(f.human, requested.task.id, { requestId: randomUUID(), expectedRevision: task().revision, action: { type: "resume" } });
-  const resume = (await (await f.signed("GET", target)).json() as { command: Record<string, unknown> }).command;
-  assert.equal(resume.kind, "launch");
-  assert.equal(resume.host, first.id, "its conversation is on the first host");
-  assert.ok(String(resume.command).includes(remoteMcp), "and so does its resume");
+  const relaunch = (await (await f.signed("GET", target)).json() as { command: Record<string, unknown> }).command;
+  assert.equal(relaunch.kind, "launch");
+  assert.equal(relaunch.host, first.id, "its conversation is on its host");
+  assert.ok(String(relaunch.command).includes(remoteMcp), "and so does its relaunch");
 });
 
 test("a kill of a worker on a host waits while the host is offline, without holding up this Mac's kills", async t => {

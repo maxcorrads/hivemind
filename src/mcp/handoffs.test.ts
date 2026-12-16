@@ -27,7 +27,7 @@ test('fresh real stdio and CLI sessions recover bounded handoffs without token d
   const port = await server.ready;
   const brain = hive.identity.join({ role: 'brain' }), worker = hive.identity.join({ role: 'worker', seniority: 'mid' });
   const task = hive.tasks.assign(brain.agent, { requestId: 'handoff-assignment', worker: worker.agent.name,
-    contract: { objective: 'Repair parser', scope: ['parser'], nonGoals: [], acceptanceCriteria: ['Regression test'], dependencies: [], evidenceSeqs: [] } }).task;
+    contract: { objective: 'Repair parser', scope: ['parser'], nonGoals: [], acceptanceCriteria: ['Regression test'], evidenceSeqs: [] } }).task;
   hive.tasks.event(worker.agent, task.id, { requestId: 'accept', expectedRevision: 1, action: { type: 'accept' } });
   const env = childEnv({ PATH: process.env.PATH ?? '', HIVEMIND_TOKEN: worker.token,
     HIVEMIND_HOME: path.join(dir, 'identities'), HIVEMIND_URL: `http://127.0.0.1:${port}` });

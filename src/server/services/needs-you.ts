@@ -160,7 +160,7 @@ export class NeedsYouService {
       const agents = this.deps.identity.listAgents(human);
       const groups = new Map<string, NeedsYouProject>(projects.map(project => [project.id, {
         project: { id: project.id, slug: project.slug, name: project.name },
-        running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, items: [], moreQuestions: 0,
+        running: { tasks: 0, brains: 0, workers: 0, checkpoint: null }, items: [], moreQuestions: 0,
       }]));
       this.tasks(groups, new Map(agents.map(agent => [agent.id, agent.name])), at);
       for (const agent of agents) {
@@ -202,7 +202,7 @@ export class NeedsYouService {
       const group = groups.get(row.project_id);
       if (!group) continue;
       const task = JSON.parse(row.snapshot) as TaskSnapshot, running = group.running;
-      if (task.state === "paused") running.paused++; else running.tasks++;
+      running.tasks++;
       const checkpoint = task.checkpoint;
       if (checkpoint && (!running.checkpoint || checkpoint.savedAt > running.checkpoint.savedAt)) {
         const workerName = checkpoint.workerId === task.workerId ? task.workerName : names.get(checkpoint.workerId) ?? "a former worker";

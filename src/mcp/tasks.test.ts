@@ -34,7 +34,7 @@ test('real MCP clients assign/receive/accept/result/review and CLI reads the sam
   try {
     const assigner = await connect(brain.token), assignee = await connect(worker.token);
     const assigned = await call(assigner, 'assign_task', { requestId: 'mcp-assignment', worker: worker.agent.name,
-      contract: { objective: 'Check parser fixture', scope: ['Parser'], nonGoals: ['No deployment'], acceptanceCriteria: ['Tests pass'], dependencies: [], evidenceSeqs: [] } });
+      contract: { objective: 'Check parser fixture', scope: ['Parser'], nonGoals: ['No deployment'], acceptanceCriteria: ['Tests pass'], evidenceSeqs: [] } });
     const taskId = assigned.task.id;
     const mail = await call(assignee, 'wait', {});
     assert.equal(mail.mail[0].taskEvent.taskId, taskId);

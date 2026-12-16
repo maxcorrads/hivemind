@@ -271,7 +271,8 @@ remain replayable. No unexpired guarantee is evicted to admit another send. Afte
 safety is not promised indefinitely. Agent/project deletion removes its ledger.
 
 Reactions accept `present: true` to add and `present: false` to remove. Repeating
-the desired state is a no-op and does not emit duplicate events. MCP/CLI default
-to add (CLI `--remove` removes); UI clicks send the desired state explicitly.
+the desired state is a no-op and does not emit duplicate events. MCP `react` only
+adds (its unused `present` was removed, #474); the CLI adds and `--remove` removes;
+UI clicks send the desired state explicitly.
 Legacy HTTP calls omitting `present` and MessageService.toggleReaction still toggle and
 must not be automatically retried after an ambiguous response.

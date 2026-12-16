@@ -153,7 +153,7 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     target.timeout = 0;
   }
   // Needs you also changes with time alone: a disconnected agent passes its threshold, a host problem its grace period.
-  const sweep = setInterval(() => { hive.identity.sweepPresence(); hive.launcherQueue.sweepExpired(); hive.tasks.sweepHardPauses(); hive.activity.sweep();
+  const sweep = setInterval(() => { hive.identity.sweepPresence(); hive.launcherQueue.sweepExpired(); hive.activity.sweep();
     refreshNeedsYou(); }, 15_000);
   sweep.unref();
   const heartbeat = setInterval(() => heartbeatClients(clients, responsive), WS_HEARTBEAT_MS);
