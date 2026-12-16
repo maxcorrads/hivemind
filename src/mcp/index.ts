@@ -5,6 +5,7 @@ import { sendOperation } from "../client/send-operation.ts";
 import { requestIdSchema } from "../shared/mutation.ts";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { EmptyResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -23,6 +24,7 @@ import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
 import { inboxFolder } from "./inbox-folder.ts";
 import { leanToolList } from "./lean-schema.ts";
+import { MCP_CLIENT_PING_MS, MCP_EXIT_GRACE_MS, pingAnswered, watchClient, type ClientGoneReason } from "./client-watch.ts";
 import { MESSAGE_EVENT_TYPES } from "../shared/types.ts";
 import { terminalSessionFields } from "../shared/terminal-session.ts";
 import { JOIN_SESSION, PARAM_DESCRIPTIONS, SEARCH_NEXT, TOOL_DESCRIPTIONS, joinNext, type ToolName } from "./tool-text.ts";
@@ -50,6 +52,8 @@ export async function startMcp() {
   let sessionToken = process.env.HIVEMIND_TOKEN;
   const toolRole = configuredToolRole(process.env);
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  /** Set once the client is gone: nothing starts again while the process exits. */
+  let closing = false;
   
   function token(): string {
     if (!sessionToken) throw new Error("Join first with the join tool.");
@@ -57,7 +61,7 @@ export async function startMcp() {
   }
   
   function ensureHeartbeat() {
-    if (heartbeat) return;
+    if (heartbeat || closing) return;
     heartbeat = setInterval(() => {
       if (!sessionToken) return;
       agentRequest("POST", "/api/agent/ping", {}, sessionToken).catch(() => undefined);
@@ -66,10 +70,16 @@ export async function startMcp() {
   }
   const server = new McpServer({ name: "hivemind", version: packageVersion() });
   const brainTools: RegisteredTool[] = [];
-  // Serialize joins to prevent two concurrent first calls creating two identities.
+  // Serialize joins to prevent two concurrent first calls creating two identities. A join queued behind another does
+  // not start once its call was cancelled or the client is gone: it could replace a live session or spend a claim.
   let joins: Promise<unknown> = Promise.resolve();
-  const joinSerial = <T>(work: () => Promise<T>): Promise<T> => {
-    const next = joins.catch(() => undefined).then(work); joins = next; return next;
+  const joinSerial = <T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> => {
+    const next = joins.catch(() => undefined).then(() => {
+      if (closing) throw new Error("This MCP process is closing");
+      signal.throwIfAborted();
+      return work();
+    });
+    joins = next; return next;
   };
   let joinedName: string | undefined;
   let inboxId = randomUUID();
@@ -99,7 +109,7 @@ export async function startMcp() {
   const cursorWaitView = (result: WaitResult) => ({ ...hookView(result), next: CURSOR_HOOK_NEXT });
   let idleServer: { close(): void } | undefined;
   const startIdleServer = () => {
-    if (idleServer || !sessionToken || !cursorHookMode()) return;
+    if (closing || idleServer || !sessionToken || !cursorHookMode()) return;
     try {
       idleServer = startCursorIdleServer(cursorIdleSocketPath(idleSession!), async (signal, maxMs) => {
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(maxMs)]);
@@ -133,7 +143,7 @@ export async function startMcp() {
       project: z.string().optional(),
       claim: z.string().optional().describe(PARAM_DESCRIPTIONS.claim),
     } },
-    async ({ role, seniority, focus, resume, project, claim }) => joinSerial(async () => {
+    async ({ role, seniority, focus, resume, project, claim }, extra) => joinSerial(extra.signal, async () => {
       if (toolRole && role !== toolRole)
         throw new Error(`This MCP process is configured for ${toolRole}; join with role=${toolRole} or start another MCP process`);
       if (joinedName && claim)
@@ -163,6 +173,8 @@ export async function startMcp() {
           ...terminalSessionFields(process.env),
         },
         claim ? null : auth ?? null,
+        undefined,
+        extra.signal,
       );
       if (sessionToken !== result.token) { inboxId = randomUUID(); inboxReady = undefined; waitView = createWaitView(); hookView = createWaitView(); }
       sessionToken = result.token;
@@ -519,8 +531,23 @@ export async function startMcp() {
   // The HTTP server continues to enforce the real agent's permissions.
   if (toolRole === "worker") for (const tool of brainTools) tool.disable();
   if (sessionToken) ensureHeartbeat();
+  // Without a client nobody reads this agent's mail, so the process exits rather than keep it online (#439). Closing
+  // the server aborts every tool call in flight: a pending wait ends on the server now, so the agent stops looking
+  // ready, and with no more heartbeats the presence sweep marks it offline. The grace bounds whatever else is pending.
+  const close = (reason?: ClientGoneReason) => {
+    if (closing) return;
+    closing = true;
+    if (heartbeat) clearInterval(heartbeat);
+    idleServer?.close();
+    // Closing stdin is how a client normally ends its MCP server; the other reasons mean it died.
+    if (reason && reason !== "stdin-end" && reason !== "stdin-close") console.error(`hivemind: the MCP client is gone (${reason}); exiting`);
+    server.close().catch(() => undefined);
+    setTimeout(() => process.exit(0), MCP_EXIT_GRACE_MS).unref();
+  };
+  watchClient(close, { clientAnswers: () => pingAnswered(() =>
+    server.server.request({ method: "ping" }, EmptyResultSchema, { timeout: MCP_CLIENT_PING_MS })) });
   const previousClose = server.server.onclose;
-  server.server.onclose = () => { if (heartbeat) clearInterval(heartbeat); idleServer?.close(); previousClose?.(); };
+  server.server.onclose = () => { previousClose?.(); close(); };
   const transport = new StdioServerTransport();
   // Every agent carries tools/list in its context: send its schemas without the keywords a model does not need.
   const send = transport.send.bind(transport);

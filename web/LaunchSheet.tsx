@@ -481,8 +481,12 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const canLaunchOne = built.ok && projects.length > 0;
   // What the launches run: with Resume, each employee's card can choose its own.
   const launchSoftware = resume ? resumeBlocks.map((b) => b.software) : [software];
-  // Launches run in tmux: without env_vars a Codex agent never reports its session.
-  const showCodexEnvHint = launchSoftware.some((name) => softwareFamily(name) === "codex");
+  // Launches run in tmux: without env_vars a Codex agent never reports its session. A launch on a host passes env_vars
+  // on its command line (codexMcpOverrides), so only a Codex launch on this Mac needs its home's config.toml to list
+  // them: a new launch goes to the Host field's host, a resumed employee to its card's.
+  const launchHosts = resume ? resumeBlocks.map((b) => ({ software: b.software, host: b.host }))
+    : [{ software, host: hostsKnown ? hostId ?? "" : hostPick }];
+  const showCodexEnvHint = launchHosts.some((launch) => !launch.host && softwareFamily(launch.software) === "codex");
   // Beside the command, never in it: the app hands them to the session through its private launch file.
   const launchEnv: { environment?: Record<string, string> } = environment ? { environment } : {};
   // Running by the broker's record, as the launch would reuse it: a session another employee's record names is not its.
@@ -1030,8 +1034,8 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
             {contextError ? "Cannot load Hivemind connection: " + contextError : !launchContext ? "Loading Hivemind connection…" :
               "Hivemind connection ready."}
           </p>
-          {launchContext && softwareFamily(software) !== "claude" && <p className="help-p">
-            Use this CLI’s normal Hivemind MCP configuration. Automatic server binding is available for Claude launchers.
+          {launchContext && softwareFamily(software) !== "claude" && !(softwareFamily(software) === "codex" && launchContext.codexMcpFlags) && <p className="help-p">
+            Use this CLI’s normal Hivemind MCP configuration. Automatic server binding is available for Claude launchers, and for Codex on a remote host.
           </p>}
           <p className="help-p">
             The preview is the command plus its prompt, as the session runs it. One session is one employee. Hive is the Hivemind project name.

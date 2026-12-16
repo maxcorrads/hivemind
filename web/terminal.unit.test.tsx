@@ -525,7 +525,8 @@ test("a lost stream keeps its screen under Reconnecting… and attaches the same
   assert.equal(view.host.querySelector(".term-note"), null);
   assert.equal(fake.record.created, 1, "the same screen, which tmux redraws");
   await fromApp({ type: "terminal-output", stream: 5, data: base64(" after") });
-  assert.deepEqual(fake.record.written, bytes("before after"));
+  assert.deepEqual(fake.record.written, bytes("before\x18 after"),
+    "a CAN when the stream was lost, so a sequence it cut short is dropped, not ended by the redraw");
   await fake.type("x");
   assert.deepEqual(sent("terminal-input").map(m => [m.stream, decode(m.data)]), [[5, "x"]], "keys go to the new stream");
 

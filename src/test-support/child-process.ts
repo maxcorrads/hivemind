@@ -66,7 +66,9 @@ export async function stopProcessGroup(
 ): Promise<void> {
   const send = (signal: NodeJS.Signals | 0) => {
     try { process.kill(-pid, signal); return true; } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      // macOS answers EPERM rather than ESRCH for a group left with only zombies (exited, not yet reaped by launchd).
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ESRCH" && code !== "EPERM") throw error;
       return false;
     }
   };
