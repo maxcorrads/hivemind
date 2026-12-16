@@ -4,6 +4,7 @@ import { launchEnvironmentProblem } from "../src/shared/launch-environment.ts";
 import { accountCommandProblem, accountPathProblem, accountSpecSchema, ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
 import { workerSecretNameProblem } from "../src/shared/worker-templates.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
+import { isTemplatePermissionProfile, type TemplatePermissionProfile } from "../src/shared/permission-profiles.ts";
 import { MAX_CONVERSATION_ACCOUNTS, type CliConversation, type ConversationAccount, type ConversationHome } from "../src/shared/cli-conversations.ts";
 import { hashFor, parseHash, type Sel } from "./selection.ts";
 
@@ -214,6 +215,11 @@ export type TerminalSessionLaunch = {
    * as before hosts. A launch that reuses a running session goes to the session's own host.
    */
   host?: string;
+  /**
+   * The permission profile its command was built with (docs/worker-templates.md#launch-agent): a label the broker
+   * records with the session it creates, so restart recovery resumes it with the same one. It changes nothing that runs.
+   */
+  profile?: TemplatePermissionProfile;
 };
 
 /** Page → app. `id` is the page's own request id (1–64 chars), echoed on the answer. */
@@ -342,7 +348,10 @@ export type TerminalSessionInfo = {
 /** A project folder missing on a remote host, which a clone from this Mac's origin can fill (code clone-required). */
 export type CloneOffer = { host: string; cwd: string; bytes: number | null };
 export type TerminalLaunchFailure = { index: number; code: string; message: string; clone?: CloneOffer };
-/** A session a restart took (HivemindKit RecordedSession): where it ran, and the account it started under, when known. */
+/**
+ * A session a restart took (HivemindKit RecordedSession): where it ran, and the account and permission profile it started
+ * under, when known.
+ */
 export type RecoveredSession = {
   name: string;
   project: string | null;
@@ -350,6 +359,7 @@ export type RecoveredSession = {
   host?: string;
   account?: string;
   driver?: "codex" | "claude";
+  profile?: TemplatePermissionProfile;
   /** Unix ms. */
   createdAt: number;
   lostAt?: number;
@@ -444,14 +454,15 @@ function recoveredSession(value: unknown): RecoveredSession | null {
   const name = terminalSessionName(value.name);
   const project = nullableString(value.project);
   const agent = nullableString(value.agent);
-  const { host, account, driver, createdAt, lostAt } = value;
+  const { host, account, driver, profile, createdAt, lostAt } = value;
   if (!name || project === undefined || agent === undefined || typeof createdAt !== "number" || !Number.isFinite(createdAt)) return null;
   if (host !== undefined && (typeof host !== "string" || !HOST_ID_PATTERN.test(host))) return null;
   if (account !== undefined && (typeof account !== "string" || !account)) return null;
   if (driver !== undefined && driver !== "codex" && driver !== "claude") return null;
   if (lostAt !== undefined && (typeof lostAt !== "number" || !Number.isFinite(lostAt))) return null;
+  // A profile this page does not know (a later app's) is left out, not the session: it then resumes as one without.
   return { name, project, agent, createdAt, ...(typeof host === "string" ? { host } : {}), ...(typeof account === "string" ? { account } : {}),
-    ...(driver ? { driver } : {}), ...(typeof lostAt === "number" ? { lostAt } : {}) };
+    ...(driver ? { driver } : {}), ...(isTemplatePermissionProfile(profile) ? { profile } : {}), ...(typeof lostAt === "number" ? { lostAt } : {}) };
 }
 
 /** A worker template's id as the server issues it (crypto.randomUUID). */
@@ -654,6 +665,7 @@ export function terminalSessionLaunchProblem(launches: readonly TerminalSessionL
     }
     if (launch.template !== undefined && !TEMPLATE_ID.test(launch.template)) return "Not a worker template";
     if (launch.host !== undefined && !HOST_ID_PATTERN.test(launch.host)) return "Not a host";
+    if (launch.profile !== undefined && !isTemplatePermissionProfile(launch.profile)) return "Not a permission profile";
     if (launch.account !== undefined) {
       const problem = launchAccountProblem(launch.account);
       if (problem) return problem;
@@ -674,8 +686,8 @@ export function terminalSessionLaunchProblem(launches: readonly TerminalSessionL
 
 /** The launches as a terminal-launch message carries them: absent fields left out. */
 export function terminalLaunchItems(launches: readonly TerminalSessionLaunch[]) {
-  return launches.map(({ project, agent, title, cwd, command, session, environment, template, account, host }) =>
+  return launches.map(({ project, agent, title, cwd, command, session, environment, template, account, host, profile }) =>
     ({ project, agent, title, ...(cwd ? { cwd } : {}), command, ...(session ? { session } : {}),
       ...(environment ? { environment } : {}), ...(template ? { template } : {}), ...(account ? { account } : {}),
-      ...(host ? { host } : {}) }));
+      ...(host ? { host } : {}), ...(profile ? { profile } : {}) }));
 }

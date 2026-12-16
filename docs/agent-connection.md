@@ -317,9 +317,11 @@ Hivemind does not approve tools for a host: the Human decides. In Codex that is
 `mcp_servers.hivemind.default_tools_approval_mode` (`auto`, `prompt`, `writes` or `approve`) and, for one tool,
 `mcp_servers.hivemind.tools.<tool>.approval_mode` ([Codex MCP docs](https://developers.openai.com/codex/mcp)). A Codex
 agent that must cancel tasks or release workers with nobody to ask needs one of those settings, as it did before. The
-one exception is a worker launched from a template with a permission profile, which Human picks in the template: its
-launch passes `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, since it never asks anyone
-([Worker templates](worker-templates.md#permissions)).
+exceptions are a worker launched from a template with a permission profile, which Human picks in the template, and an
+agent launched from **Launch agent** with a profile other than Unmanaged, which Human picks in the sheet: its launch
+passes `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, since it never asks anyone
+([Worker templates](worker-templates.md#permissions), [Launch agent](worker-templates.md#launch-agent)). Cursor gets no
+such setting from a launch: its approval follows its own allowlist.
 
 ## Size of the tool list
 

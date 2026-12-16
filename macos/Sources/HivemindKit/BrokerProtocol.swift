@@ -138,6 +138,16 @@ public struct TerminalSize: Equatable, Hashable, Sendable {
   }
 }
 
+/// The permission profile a launch's command was built with (docs/worker-templates.md#launch-agent). A label only: the
+/// broker records it with the session it creates, so restart recovery resumes it with the same profile; nothing it runs
+/// depends on it.
+public enum LaunchPermissionProfile: String, Equatable, Sendable, CaseIterable {
+  case readOnly = "read-only"
+  case development
+  case full
+  case unmanaged
+}
+
 /// One tmux session to start (or find running) for an agent.
 public struct BrokerLaunch: Equatable, Sendable {
   /// The project slug, as Hivemind validates it: ^[a-z0-9][a-z0-9-]{0,31}$.
@@ -169,20 +179,23 @@ public struct BrokerLaunch: Equatable, Sendable {
   /// The remote host to start the session on (docs/remote-hosts.md#launch), a host id from Server.app's hosts.json;
   /// nil: this Mac, as before hosts. A launch that reuses a running session goes to that session wherever it runs.
   public let host: String?
+  /// The permission profile its command was built with (LaunchPermissionProfile), recorded with the session it creates;
+  /// nil when the page did not say.
+  public let profile: LaunchPermissionProfile?
 
   public init(
     project: String, agent: String?, title: String, cwd: String, command: String, session: SessionName? = nil,
     environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
-    host: String? = nil
+    host: String? = nil, profile: LaunchPermissionProfile? = nil
   ) throws(BrokerProtocolError) {
     try self.init(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
-                  environment: environment, template: template, account: account, host: host, field: "launch")
+                  environment: environment, template: template, account: account, host: host, profile: profile, field: "launch")
   }
 
   init(
     project: String, agent: String?, title: String, cwd: String, command: String, session: SessionName?,
     environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
-    host: String? = nil, field: String
+    host: String? = nil, profile: LaunchPermissionProfile? = nil, field: String
   ) throws(BrokerProtocolError) {
     guard Self.isProjectSlug(project) else {
       throw .invalid("\(field).project", "must be a project slug (lowercase letters, digits and dashes, at most 32)")
@@ -217,6 +230,7 @@ public struct BrokerLaunch: Equatable, Sendable {
     self.template = template
     self.account = account
     self.host = host
+    self.profile = profile
   }
 
   /// Whether the session gets a launch file: any variable, or a template whose secrets may be kept.
@@ -445,7 +459,7 @@ extension BrokerRequestFrame: Codable {
   private enum Key: String, CodingKey {
     case type, id, version, token, client, launches, session, cols, rows, stream, data
     case project, agent, title, cwd, command, environment
-    case template, account, name, value, host, agents, homes, accounts, sessions, tag, since, createdAt, text, issuedAt
+    case template, account, name, value, host, agents, homes, accounts, sessions, tag, since, createdAt, text, issuedAt, profile
   }
 
   public init(from decoder: any Decoder) throws {
@@ -494,6 +508,7 @@ extension BrokerRequestFrame: Codable {
           template: BrokerCoding.optionalTemplate(item, .template, field: "\(field).template"),
           account: BrokerCoding.optionalAccount(item, .account, field: "\(field).account"),
           host: BrokerCoding.optionalString(item, .host, field: "\(field).host"),
+          profile: BrokerCoding.optionalProfile(item, .profile, field: "\(field).profile"),
           field: field))
       }
       request = .launch(launches)
@@ -643,6 +658,7 @@ extension BrokerRequestFrame: Codable {
         try item.encodeIfPresent(launch.template?.rawValue, forKey: .template)
         try item.encodeIfPresent(launch.account, forKey: .account)
         try item.encodeIfPresent(launch.host, forKey: .host)
+        try item.encodeIfPresent(launch.profile?.rawValue, forKey: .profile)
       }
     case .attach(let session, let size):
       try c.encode(session, forKey: .session)
@@ -1210,6 +1226,14 @@ enum BrokerCoding {
   }
 
   /// Missing or null: nil. Anything else must be a template id.
+  static func optionalProfile<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K, field: String) throws(BrokerProtocolError) -> LaunchPermissionProfile? {
+    guard let value = try optionalString(c, key, field: field) else { return nil }
+    guard let profile = LaunchPermissionProfile(rawValue: value) else {
+      throw .invalid(field, "must be read-only, development, full or unmanaged")
+    }
+    return profile
+  }
+
   static func optionalTemplate<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K, field: String) throws(BrokerProtocolError) -> TemplateID? {
     guard let value = try optionalString(c, key, field: field) else { return nil }
     guard let template = TemplateID(value) else { throw .invalid(field, "must be a template id (a lowercase UUID)") }

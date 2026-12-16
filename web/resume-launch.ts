@@ -7,7 +7,8 @@ import {
 } from "../src/shared/launch-prompt.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import {
-  cappedPermissionProfile, DEFAULT_LAUNCH_PROFILE, DEFAULT_PROJECT_MAXIMUM, type PermissionProfile, type TemplatePermissionProfile,
+  cappedPermissionProfile, DEFAULT_LAUNCH_PROFILE, DEFAULT_PROJECT_MAXIMUM, UNMANAGED_PROFILE, type LaunchPermissionsView,
+  type PermissionProfile, type TemplatePermissionProfile,
 } from "../src/shared/permission-profiles.ts";
 import { api } from "./api.ts";
 import { environmentKey, type FoundConversation, type LaunchSettings, type Tune } from "./launch-settings.ts";
@@ -18,9 +19,17 @@ import type { TerminalHub } from "./use-terminal.ts";
 // the command that reaches its CLI home), why a card cannot resume there, its permission profile, and the command each
 // one runs.
 
-/** A project's permission maximum (docs/worker-templates.md#the-projects-maximum-and-relaunches), Read-only when not known. */
-export function projectMaximum(project: Pick<Project, "maxPermissionProfile"> | undefined): PermissionProfile {
-  return project?.maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM;
+/** Each project's permission maximum by slug, as the server last said (LaunchPermissionsView.maximums). */
+export type Maximums = Readonly<Record<string, PermissionProfile>>;
+
+/**
+ * A project's permission maximum (docs/worker-templates.md#the-projects-maximum-and-relaunches): as the server last
+ * said (`fresh`), else as the page's project has it, Read-only when not known.
+ */
+export function projectMaximum(project: Partial<Pick<Project, "slug">> & Pick<Project, "maxPermissionProfile"> | undefined,
+  fresh?: Maximums | null): PermissionProfile {
+  const said = project?.slug && fresh && Object.hasOwn(fresh, project.slug) ? fresh[project.slug] : undefined;
+  return said ?? project?.maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM;
 }
 
 /**
@@ -28,18 +37,68 @@ export function projectMaximum(project: Pick<Project, "maxPermissionProfile"> | 
  * pick there, else Unmanaged, capped at the project's maximum as it is now.
  */
 export function sheetProfile(profiles: Readonly<Record<string, TemplatePermissionProfile>>,
-  project: Pick<Project, "slug" | "maxPermissionProfile"> | undefined): TemplatePermissionProfile {
+  project: Pick<Project, "slug" | "maxPermissionProfile"> | undefined, fresh?: Maximums | null): TemplatePermissionProfile {
   const picked = project && Object.hasOwn(profiles, project.slug) ? profiles[project.slug]! : DEFAULT_LAUNCH_PROFILE;
-  return cappedPermissionProfile(picked, projectMaximum(project));
+  return cappedPermissionProfile(picked, projectMaximum(project, fresh));
 }
 
 /**
- * The profile a Resume card launches with: its own (the one its last launch started with, or chosen on it since), else
- * `fallback` (the sheet's Permissions), capped at its project's maximum as it is now.
+ * The profile a Resume card launches with: the one chosen on it, else the one its last launch started with, else
+ * `fallback` (the sheet's Permissions), capped at its project's `maximum` as it is now.
  */
-export function cardProfile(tune: Tune | undefined, fallback: TemplatePermissionProfile,
-  project: Pick<Project, "maxPermissionProfile"> | undefined): TemplatePermissionProfile {
-  return cappedPermissionProfile(tune?.profile ?? fallback, projectMaximum(project));
+export function cardProfile(tune: Tune | undefined, fallback: TemplatePermissionProfile, maximum: PermissionProfile): TemplatePermissionProfile {
+  return cappedPermissionProfile(tune?.profile ?? tune?.lastProfile ?? fallback, maximum);
+}
+
+/**
+ * The profile restart recovery resumes a fixed agent with: the one its lost session started with, as the broker
+ * recorded it, else as its card recorded it, else the one chosen on its card, else `fallback` (the sheet's pick for its
+ * project), capped at its project's `maximum` as it is now.
+ */
+export function recoveredProfile(recorded: TemplatePermissionProfile | undefined, tune: Tune | undefined,
+  fallback: TemplatePermissionProfile, maximum: PermissionProfile): TemplatePermissionProfile {
+  return cappedPermissionProfile(recorded ?? tune?.lastProfile ?? tune?.profile ?? fallback, maximum);
+}
+
+/**
+ * Whether Launch agent leaves `agent`'s permissions to its worker template (docs/worker-templates.md#launch-agent): a
+ * task-bound worker's session runs with the profile its launch was handed out with, which the server keeps, never with
+ * the project's pick.
+ */
+export function taskBound(agent: Pick<Agent, "role" | "templateId">): boolean {
+  return agent.role === "worker" && Boolean(agent.templateId);
+}
+
+/** What a launch is checked against right before it starts: its profile, its project and, for a task-bound worker, its id. */
+export type ProfiledSeat = { profile: TemplatePermissionProfile; project: string; worker: string | null };
+
+/**
+ * The profile `seat` launches with, by the server's answer right before the launch (`view`): a task-bound worker's is
+ * its session's as the server has it (Unmanaged when it has none), any other's is its own capped at its project's
+ * maximum now, so a maximum lowered since the page read it is never exceeded.
+ */
+export function profileNow(seat: ProfiledSeat, view: LaunchPermissionsView): TemplatePermissionProfile {
+  if (seat.worker !== null) return Object.hasOwn(view.workers, seat.worker) ? view.workers[seat.worker]! : UNMANAGED_PROFILE;
+  return cappedPermissionProfile(seat.profile, view.maximums[seat.project] ?? DEFAULT_PROJECT_MAXIMUM);
+}
+
+const folderPath = (value: string) => value.trim().replace(/(.)\/+$/, "$1");
+
+/**
+ * Why a new launch with a managed `profile` would not reach `project` (docs/worker-templates.md#launch-agent), or null.
+ * Without the project passed on join, the server takes the project whose registered worktree the agent starts in: with
+ * more than one project that could be another one, whose maximum its command was never capped at. Such a launch must
+ * pass the project, or start in the project's own registered worktree, as written there.
+ */
+export function joinProjectProblem(input: { profile: TemplatePermissionProfile; passProject: boolean; cdWorktree: boolean;
+  workspacePath: string; project: Pick<Project, "name" | "worktree"> | undefined; projectCount: number }): string | null {
+  const { project } = input;
+  if (input.profile === UNMANAGED_PROFILE || input.passProject || input.projectCount < 2 || !project) return null;
+  const own = folderPath(project.worktree ?? "");
+  if (input.cdWorktree && own && folderPath(input.workspacePath) === own) return null;
+  return `Without pass project on join, the agent joins the project whose worktree it starts in, which may not be ${project.name}: ` +
+    `turn on pass project on join (Advanced launch options), or start it in ${project.name}'s own worktree, so its permissions ` +
+    `follow ${project.name}'s maximum.`;
 }
 
 /** What a scan needs of the catalog: each account's paths, as stored. */
@@ -203,8 +262,11 @@ export type ResumeShared = Pick<LaunchSettings, "software" | "extraFlags" | "mod
 
 export type ResumeSeat =
   | { ok: true; software: string; environment: Record<string, string> | null; launch: LaunchCommand; text: string;
-      /** The same command under `account`, whose own command runs in Software's place (docs/accounts.md#command). */
-      build: (account: LaunchAccount | null) => LaunchCommand }
+      /**
+       * The same command under `account`, whose own command runs in Software's place (docs/accounts.md#command), and
+       * with `profile` in place of the card's when given (a maximum lowered right before the launch).
+       */
+      build: (account: LaunchAccount | null, profile?: TemplatePermissionProfile) => LaunchCommand }
   | { ok: false; software: string; environment: Record<string, string> | null; error: string };
 
 /**
@@ -247,7 +309,8 @@ export function resumeSeat(input: {
       resumeName: agent.name,
       permissionProfile: input.permissionProfile ?? null,
     };
-    const build = (account: LaunchAccount | null): LaunchCommand => buildLaunchCommand({ ...command, account });
+    const build = (account: LaunchAccount | null, profile?: TemplatePermissionProfile): LaunchCommand =>
+      buildLaunchCommand({ ...command, account, ...(profile ? { permissionProfile: profile } : {}) });
     const launch = build(input.account ?? null);
     if (seatEnv.error) throw new Error(seatEnv.error);
     return { ...base, ok: true, launch, build, text: launchBlockText(launch, seatEnv.environment) };

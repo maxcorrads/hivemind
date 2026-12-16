@@ -1,9 +1,20 @@
 import { ChevronRight } from "lucide-react";
 import { softwareFamily } from "../src/shared/launch-prompt.ts";
 import {
-  PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_PROFILE_LABELS, claudePermissions, isPermissionProfile, launchPermissionProfiles,
-  permissionProfileApplied, permissionProfileEffect, type PermissionProfile, type TemplatePermissionProfile,
+  CURSOR_HIVEMIND_TOOLS, PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_PROFILE_LABELS, claudePermissions, hivemindToolsApproved,
+  isPermissionProfile, launchPermissionProfiles, permissionProfileApplied, permissionProfileEffect, type PermissionProfile,
+  type TemplatePermissionProfile,
 } from "../src/shared/permission-profiles.ts";
+
+/**
+ * What a managed profile leaves out for `software`'s CLI, beside its effect, or null: Cursor gets no approval of
+ * Hivemind's own tools from a launch (docs/worker-templates.md#launch-agent).
+ */
+export function hivemindToolsNote(software: string, profile: TemplatePermissionProfile): string | null {
+  const family = softwareFamily(software.trim() || "codex");
+  return family === "cursor" && isPermissionProfile(profile) && permissionProfileApplied(family, profile) &&
+    !hivemindToolsApproved(family, profile) ? CURSOR_HIVEMIND_TOOLS : null;
+}
 
 /**
  * Launch agent's **Permissions** (docs/worker-templates.md#launch-agent): the worker templates' profiles, offered up to
@@ -32,6 +43,7 @@ export function LaunchPermissions(props: {
         {/* A profile its CLI does not get promises nothing: only the effect, which says so, is shown. */}
         {permissionProfileApplied(family, value) ? `${PERMISSION_PROFILE_DESCRIPTIONS[value]} ` : ""}
         {permissionProfileEffect(family, value)}
+        {hivemindToolsNote(software, value) && ` ${hivemindToolsNote(software, value)}`}
         {maximum !== "full" && ` Offered up to this project's permission maximum, ${PERMISSION_PROFILE_LABELS[maximum]} (Project settings).`}
         {above && ` Your last pick here, ${PERMISSION_PROFILE_LABELS[above]}, is above it.`}
         {props.note && ` ${props.note}`}

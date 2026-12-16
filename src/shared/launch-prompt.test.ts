@@ -230,7 +230,8 @@ test("a Codex launch on a host passes the Hivemind MCP as -c overrides before re
   const wrapped = buildLaunchCommand({ ...inFolder, extraFlags: "", conversation, account, role: "worker",
     seniority: "senior", permissionProfile: "development" }).command;
   assert.ok(wrapped.startsWith("HIVEMIND_ROLE='worker' /opt/tools/codex-work -s workspace-write "), wrapped);
-  assert.ok(wrapped.includes(` -c mcp_servers.hivemind.default_tools_approval_mode=approve -c 'mcp_servers.hivemind.command="/bin/sh"' `), wrapped);
+  assert.ok(wrapped.includes(` -c mcp_servers.hivemind.default_tools_approval_mode=approve ` +
+    `-c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=development -c 'mcp_servers.hivemind.command="/bin/sh"' `), wrapped);
   assert.ok(wrapped.includes(` -c 'mcp_servers.hivemind.cwd="/tmp/hive-work"' resume ${conversation} `), wrapped);
   // This Mac's launches keep the home's config.toml; no other CLI gets Codex's overrides.
   assert.doesNotMatch(buildLaunchBlock({ ...base, hivemindMcp: mcp }), /mcp_servers/);

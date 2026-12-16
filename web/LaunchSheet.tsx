@@ -26,18 +26,20 @@ import {
   type LaunchRole,
 } from "../src/shared/launch-prompt.ts";
 import {
-  MAX_ENVIRONMENTS, emptyTune, environmentKey, keptEnvironment, loadLaunchSettings, saveLaunchSettings, type LaunchSettings, type Tune,
+  LAUNCH_CARDS_EVENT, MAX_ENVIRONMENTS, emptyTune, environmentKey, keptEnvironment, loadLaunchSettings, rememberPlaces, saveLaunchSettings,
+  withLastLaunch, type LaunchSettings, type Place, type Tune,
 } from "./launch-settings.ts";
 import {
-  cardProfile, conversationProblem, findLastConversations, projectMaximum, resolvedAccountProblem, resumeSeat, sheetProfile, withConversation,
+  cardProfile, conversationProblem, findLastConversations, joinProjectProblem, profileNow, projectMaximum, resolvedAccountProblem, resumeSeat,
+  sheetProfile, taskBound, withConversation, type ProfiledSeat,
 } from "./resume-launch.ts";
 import { launchWithClone, useCloneFlow } from "./CloneLaunch.tsx";
 import { recordedHost } from "./restart-recovery.ts";
-import { rememberSessionPlaces } from "./launch-memory.ts";
-import { LaunchPermissions } from "./LaunchPermissions.tsx";
+import { rememberSessionPlaces, type SessionPlace } from "./launch-memory.ts";
+import { hivemindToolsNote, LaunchPermissions } from "./LaunchPermissions.tsx";
 import {
-  PERMISSION_PROFILE_LABELS, cappedPermissionProfile, launchPermissionProfiles, permissionProfileApplied, permissionProfileEffect,
-  type TemplatePermissionProfile,
+  PERMISSION_PROFILE_LABELS, UNMANAGED_PROFILE, cappedPermissionProfile, launchPermissionProfiles, permissionProfileApplied,
+  permissionProfileEffect, type LaunchPermissionsView, type TemplatePermissionProfile,
 } from "../src/shared/permission-profiles.ts";
 
 /** The Hivemind connection of a project on a host ("" for this Mac): each host's launches get its own MCP. */
@@ -127,9 +129,10 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
     const name = agents.find((agent) => agent.id === resumeAgentId)?.name;
     // Needs you names where its stopped session ran; a host no longer listed then waits for Human to pick another.
     const host = resumeHost !== undefined ? resumeHost ?? "" : name ? initial.tunes[name]?.host : undefined;
-    const profile = name ? initial.tunes[name]?.profile : undefined;
-    return name && (host !== undefined || profile)
-      ? { [name]: { ...emptyTune(), ...(host !== undefined ? { host } : {}), ...(profile ? { profile } : {}) } } : {};
+    const { profile, lastProfile } = name ? initial.tunes[name] ?? emptyTune() : emptyTune();
+    return name && (host !== undefined || profile || lastProfile)
+      ? { [name]: { ...emptyTune(), ...(host !== undefined ? { host } : {}), ...(profile ? { profile } : {}), ...(lastProfile ? { lastProfile } : {}) } }
+      : {};
   });
   // Kept per software in this browser (never sent anywhere but with a launch); restored when that software is chosen.
   const [environments, setEnvironments] = useState<Record<string, string>>(initial.environments);
@@ -142,6 +145,10 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const [accountPins, setAccountPins] = useState<Partial<Record<AccountDriver, string>>>(initial.accountPins);
   // The Permissions pick per project (docs/worker-templates.md#launch-agent), kept in this browser like the rest.
   const [profiles, setProfiles] = useState<Record<string, TemplatePermissionProfile>>(initial.profiles);
+  // Each project's permission maximum and each task-bound worker's profile as the server has them (read when the sheet
+  // opens and again right before each launch); until then a new launch's preview uses the page's project.
+  const [permissionsView, setPermissionsView] = useState<LaunchPermissionsView | null>(null);
+  const [permissionsError, setPermissionsError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<AccountsView | null>(null);
   // Why the catalog could not be read: until it is, nothing is launched whose account must be checked.
   const [accountsError, setAccountsError] = useState<string | null>(null);
@@ -183,9 +190,16 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       .then((view) => { if (mounted.current) setAccounts(view); })
       .catch((error: Error) => { if (mounted.current) setAccountsError(String(error.message || error)); });
   };
+  const loadPermissions = () => {
+    setPermissionsError(null);
+    api.launchPermissions()
+      .then((view) => { if (mounted.current) setPermissionsView(view); })
+      .catch((error: Error) => { if (mounted.current) setPermissionsError(String(error.message || error)); });
+  };
   useEffect(() => {
     mounted.current = true;
     loadAccounts();
+    loadPermissions();
     // Without it, no Host field; a launch remembered on a remote host waits for it.
     api.hosts()
       .then((view) => { if (mounted.current) { setHosts(view.hosts); setHostsRead({ done: true, error: null }); } })
@@ -218,8 +232,10 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const project = projects.find((p) => p.slug === projectSlug) ?? projects[0];
   const hiveName = project?.name ?? "";
   const registeredPath = project?.worktree ?? "";
+  const maximums = permissionsView?.maximums;
+  const maximumOf = (hive: Project | undefined) => projectMaximum(hive, maximums);
   // A new launch's profile: the last pick in this project, capped at its permission maximum as it is now.
-  const launchProfile = sheetProfile(profiles, project);
+  const launchProfile = sheetProfile(profiles, project, maximums);
 
   useEffect(() => {
     if (!pathDirty) setWorkspacePath(registeredPath);
@@ -260,6 +276,28 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       return next;
     });
   }, [terminals.sessions, terminals.broker, agents]);
+
+  // What the app stored since the sheet opened of where an employee runs and what its last launch started with (a new
+  // employee that joined, a launch, restart recovery) comes onto the cards, so the sheet shows it and never saves back
+  // what it read before. The fixed-agent Resume takes only its employee's last profile.
+  const resumeName = resumeAgentId ? agents.find((agent) => agent.id === resumeAgentId)?.name : undefined;
+  useEffect(() => {
+    const sync = () => setTunes((old) => {
+      const stored = loadLaunchSettings().tunes;
+      if (resumeAgentId) {
+        const last = resumeName ? stored[resumeName]?.lastProfile : undefined;
+        if (!resumeName || !last || old[resumeName]?.lastProfile === last) return old;
+        return { ...old, [resumeName]: { ...emptyTune(), ...old[resumeName], lastProfile: last } };
+      }
+      const next = { ...old };
+      for (const [name, card] of Object.entries(stored)) {
+        next[name] = old[name] ? withLastLaunch(card.host !== undefined ? { ...old[name]!, host: card.host } : old[name]!, card) : card;
+      }
+      return next;
+    });
+    window.addEventListener(LAUNCH_CARDS_EVENT, sync);
+    return () => window.removeEventListener(LAUNCH_CARDS_EVENT, sync);
+  }, [resumeAgentId, resumeName]);
 
   const roster = useMemo(() => {
     const slug = project?.slug ?? projectSlug;
@@ -302,6 +340,10 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const built = useMemo(() => {
     try {
       if (contextError) throw new Error(contextError);
+      // Its command is capped at the selected project's maximum, so it must join that project.
+      const joinProblem = joinProjectProblem({ profile: launchProfile, passProject, cdWorktree, workspacePath, project,
+        projectCount: projects.length });
+      if (joinProblem) throw new Error(joinProblem);
       const input: LaunchInput = {
         ...shared,
         ...projectLaunchTools(launchContext, project ?? projects.find((p) => p.slug === projectSlug)),
@@ -314,8 +356,10 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         resume: false,
         permissionProfile: launchProfile,
       };
-      // Built again at Launch under the account the server picks, which decides the command.
-      const build = (account: LaunchAccount | null): LaunchCommand => buildLaunchCommand({ ...input, account });
+      // Built again at Launch under the account the server picks, which decides the command, and with the profile the
+      // project's maximum allows then.
+      const build = (account: LaunchAccount | null, profile?: TemplatePermissionProfile): LaunchCommand =>
+        buildLaunchCommand({ ...input, account, ...(profile ? { permissionProfile: profile } : {}) });
       const launch = build(pinnedAccount(software, sheetPin(software)));
       if (envError) throw new Error(envError);
       return { ok: true as const, launch, build, text: launchBlockText(launch, environment) };
@@ -355,26 +399,34 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       const seatSoftware = tunes[agent.name]?.software.trim() || software;
       const driver = accountDriverForSoftware(seatSoftware);
       const pin = driver ? tunes[agent.name]?.account ?? accountPins[driver] ?? "" : "";
-      // Its card's profile (its last launch's), else the Permissions pick of its project, capped at that project's maximum.
-      const profile = cardProfile(tunes[agent.name], sheetProfile(profiles, hive), hive);
+      // A task-bound worker's is its session's, as the server keeps it (null until read); any other's is its card's (the one
+      // chosen on it, else its last launch's), else the Permissions pick of its project, capped at that project's maximum.
+      const worker = taskBound(agent) ? agent.id : null;
+      const known = worker === null ? cardProfile(tunes[agent.name], sheetProfile(profiles, hive, maximums), projectMaximum(hive, maximums))
+        : permissionsView ? permissionsView.workers[worker] ?? UNMANAGED_PROFILE : null;
+      const profile = known ?? UNMANAGED_PROFILE;
       const seat = resumeSeat({
         agent, hive, projectSlug, shared, tune: tunes[agent.name], context: contexts[key], contextError: contextErrors[key],
         workspacePath: path, account: kept ? null : pinnedAccount(seatSoftware, pin), permissionProfile: profile,
         environmentFor: (seatKey) => seatKey === envKey ? { environment, error: envError } : keptEnvironment(environments, seatKey),
       });
-      return { ...seat, agent, hive, host: onHost, profile, text: seat.ok ? seat.text : "" };
+      return { ...seat, agent, hive, host: onHost, profile, profileKnown: known !== null, worker, text: seat.ok ? seat.text : "" };
     });
-  }, [roster, projects, project, projectSlug, pathDirty, workspacePath, software, extraFlags, model, effort, tunes, cdWorktree, passProject, adoptUntrusted, contexts, contextErrors, environment, envError, envKey, environments, hosts, hostId, hostPick, hostsKnown, terminals, agents, accounts, accountPins, profiles]);
+  }, [roster, projects, project, projectSlug, pathDirty, workspacePath, software, extraFlags, model, effort, tunes, cdWorktree, passProject, adoptUntrusted, contexts, contextErrors, environment, envError, envKey, environments, hosts, hostId, hostPick, hostsKnown, terminals, agents, accounts, accountPins, profiles, permissionsView]);
 
   /**
    * The cards to keep. A fixed agent's Resume starts from an empty card: it keeps every other employee's card as stored,
-   * and of its own only where it resumes and its permission profile.
+   * and of its own only where it resumes and the permission profile chosen on it. What a card knows of its last launch
+   * is always the stored one (withLastLaunch): only launches and restart recovery write it, and never through here.
    */
   const savedTunes = (next: Record<string, Tune>): Record<string, Tune> => {
     const stored = loadLaunchSettings().tunes;
-    // Cards stored meanwhile (where an employee runs, kept by the app while the sheet is open) stay.
-    if (!resumeAgentId) return { ...stored, ...next };
     const out = { ...stored };
+    if (!resumeAgentId) {
+      // Cards stored meanwhile (where an employee runs, kept by the app while the sheet is open) stay.
+      for (const [name, card] of Object.entries(next)) out[name] = withLastLaunch(card, stored[name]);
+      return out;
+    }
     for (const [name, card] of Object.entries(next)) {
       if (card.host === undefined && !card.profile && !stored[name]?.profile) continue;
       const kept: Tune = { ...emptyTune(), ...stored[name] };
@@ -387,27 +439,35 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
     return out;
   };
 
+  // The sheet's fields as this render has them, for what an answer saves after it arrived (Find last conversations, a
+  // launch): never the ones it started with, which Human may have changed meanwhile.
+  const latest = useRef({ software, extraFlags, softwareUsed, model, effort, cdWorktree, passProject, adoptUntrusted, role, seniority,
+    focus, resume, allHives, tunes, environments, accountPins, hostPick, profiles });
+  latest.current = { software, extraFlags, softwareUsed, model, effort, cdWorktree, passProject, adoptUntrusted, role, seniority,
+    focus, resume, allHives, tunes, environments, accountPins, hostPick, profiles };
+
   const remember = (patch: Partial<LaunchSettings> = {}) => {
+    const now = latest.current;
     const next: LaunchSettings = {
-      software: (patch.software ?? software).trim() || "codex",
-      extraFlags: patch.extraFlags ?? extraFlags,
-      softwareUsed: patch.softwareUsed ?? softwareUsed,
-      model: patch.model ?? model,
-      effort: patch.effort ?? effort,
-      cdWorktree: patch.cdWorktree ?? cdWorktree,
-      passProject: patch.passProject ?? passProject,
-      adoptUntrusted: patch.adoptUntrusted ?? adoptUntrusted,
-      role: patch.role ?? role,
-      seniority: patch.seniority ?? seniority,
-      focus: patch.focus ?? focus,
-      resume: patch.resume ?? resume,
+      software: (patch.software ?? now.software).trim() || "codex",
+      extraFlags: patch.extraFlags ?? now.extraFlags,
+      softwareUsed: patch.softwareUsed ?? now.softwareUsed,
+      model: patch.model ?? now.model,
+      effort: patch.effort ?? now.effort,
+      cdWorktree: patch.cdWorktree ?? now.cdWorktree,
+      passProject: patch.passProject ?? now.passProject,
+      adoptUntrusted: patch.adoptUntrusted ?? now.adoptUntrusted,
+      role: patch.role ?? now.role,
+      seniority: patch.seniority ?? now.seniority,
+      focus: patch.focus ?? now.focus,
+      resume: patch.resume ?? now.resume,
       resumeName: "",
-      allHives: patch.allHives ?? allHives,
-      tunes: savedTunes(patch.tunes ?? tunes),
-      environments: patch.environments ?? environments,
-      accountPins: patch.accountPins ?? accountPins,
-      host: patch.host ?? hostPick,
-      profiles: patch.profiles ?? profiles,
+      allHives: patch.allHives ?? now.allHives,
+      tunes: savedTunes(patch.tunes ?? now.tunes),
+      environments: patch.environments ?? now.environments,
+      accountPins: patch.accountPins ?? now.accountPins,
+      host: patch.host ?? now.hostPick,
+      profiles: patch.profiles ?? now.profiles,
     };
     saveLaunchSettings(next);
   };
@@ -442,8 +502,10 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       worktree: projects.find((p) => p.slug === agent.project)?.worktree ?? null }));
     findLastConversations({ agents: scanned, local: true, hosts, hub: terminalHub(), accounts: accounts?.accounts ?? [] })
       .then(({ conversations, missed }) => {
-        let above = software.trim() || "codex";
-        const next = { ...tunes };
+        // Onto the cards and the Software field as they are now: a change made while it looked (a card's Permissions,
+        // say) stays.
+        let above = latest.current.software.trim() || "codex";
+        const next = { ...latest.current.tunes };
         // The fixed-agent panel hides the card's own Software: there the Software field itself takes what the
         // conversation needs, so the one field shown is what runs.
         const top: Partial<LaunchSettings> = {};
@@ -543,27 +605,35 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
     for (const block of resumeBlocks) {
       if (running.has(block.agent.id)) continue;
       const driver = accountDriverForSoftware(block.software);
-      const problem = hostAvailability(block.host)
+      // A task-bound worker resumes only with the profile its session runs with, which the server tells.
+      const profileProblem = block.profileKnown ? null : permissionsError
+        ? `Cannot read its permission profile (${permissionsError}), which its worker template's launch decided.`
+        : "Reading its permission profile…";
+      const problem = hostAvailability(block.host) ?? profileProblem
         ?? conversationProblem({ tune: tunes[block.agent.name], software: block.software, host: block.host,
             pin: driver ? cardPin(block.agent.name, driver) : "", catalog: accounts?.accounts ?? null, hostLabel, catalogProblem });
       if (problem) cardProblems.set(block.agent.id, problem);
     }
   }
   const cardProblem = resume ? [...cardProblems].map(([id, problem]) => `${roster.find((agent) => agent.id === id)?.name}: ${problem}`)[0] ?? null : null;
-  const canLaunchAll = resume && resumeBlocks.length > 0 && resumeBlocks.every((b) => b.ok) && cardProblems.size === 0 &&
-    (!resumeAgentId || Boolean(software.trim()) && targetSession !== 'running');
+  // A running employee keeps its session: its command only stands by in case that session ends before the launch, so
+  // one that cannot be built leaves it out of the launch rather than holding up the others.
+  const canLaunchAll = resume && resumeBlocks.length > 0 && resumeBlocks.every((b) => b.ok || running.has(b.agent.id)) &&
+    cardProblems.size === 0 && (!resumeAgentId || Boolean(software.trim()) && targetSession !== 'running');
   // The launches the preview shows, each in its own tmux session (reused when that employee's is still running),
   // optionally with a Terminal window attached. Each keeps the software it runs and the account pin it resolves, for its
-  // account, its card's employee, and whether it reuses a running session, which keeps the account it started with.
-  type Seat = { launch: TerminalSessionLaunch; software: string; kept: boolean; pin: string; name: string | null;
-    profile: TemplatePermissionProfile; build: (account: LaunchAccount | null) => LaunchCommand };
+  // account, its card's employee, whether it reuses a running session, which keeps the account it started with, and the
+  // profile its command has, which is checked against the server's maximum again right before the launch.
+  type Seat = ProfiledSeat & { launch: TerminalSessionLaunch; software: string; kept: boolean; pin: string; name: string | null;
+    build: (account: LaunchAccount | null, profile?: TemplatePermissionProfile) => LaunchCommand };
   const seats: Seat[] = resume
     ? (canLaunchAll ? resumeBlocks.flatMap((b) => {
         if (!b.ok) return [];
         const driver = accountDriverForSoftware(b.software);
+        const seatProject = b.hive?.slug ?? b.agent.project ?? projectSlug;
         return [{ software: b.software, kept: running.has(b.agent.id), name: b.agent.name, pin: driver ? cardPin(b.agent.name, driver) : "",
-          profile: b.profile, build: b.build, launch: {
-            project: b.hive?.slug ?? b.agent.project ?? projectSlug, agent: b.agent.name,
+          profile: b.profile, project: seatProject, worker: b.worker, build: b.build, launch: {
+            project: seatProject, agent: b.agent.name,
             title: seatTitle(b.hive?.name ?? "", b.agent.name), ...b.launch,
             // The session this employee already runs in, even one named hm-<project>-new-<n>, is reused.
             session: agentTerminalSession(b.agent),
@@ -573,7 +643,8 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           } }];
       }) : [])
     : (canLaunchOne && built.ok
-      ? [{ software, kept: false, name: null, pin: sheetPin(software), profile: launchProfile, build: built.build,
+      ? [{ software, kept: false, name: null, pin: sheetPin(software), profile: launchProfile, project: project?.slug ?? projectSlug,
+          worker: null, build: built.build,
           launch: { project: project?.slug ?? projectSlug, agent: null, title: seatTitle(hiveName, `new ${role}`),
             ...built.launch, ...launchEnv, ...onHost } }] : []);
   const terminalLaunches = seats.map((seat) => seat.launch);
@@ -649,6 +720,12 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       ? (many ? "All of them were already running; nothing was started again." : "Already running; nothing was started again.")
       : `${reused} already running; only the others were started.` };
   };
+  /**
+   * The permissions a running employee's session has, whatever the maximum says now: a task-bound worker's as the
+   * server keeps them, any other's as its last launch from the app recorded them; null when not known.
+   */
+  const runningProfile = (block: (typeof resumeBlocks)[number]): TemplatePermissionProfile | null =>
+    block.worker !== null ? (block.profileKnown ? block.profile : null) : tunes[block.agent.name]?.lastProfile ?? null;
   const onLaunchTerminal = (openInTerminal: boolean) => {
     const hub = terminalHub();
     if (!canLaunchTerminal || !hub) return;
@@ -656,48 +733,77 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
     setLaunchNote(null);
     setAccountNote(null);
     rememberSoftware();
+    // A new employee's launch is matched only to an employee that joined since this moment.
+    const startedAt = Date.now();
     resolveLaunchAccounts()
-      .then((outcome) => {
+      .then(async (outcome) => {
         if (!outcome.ok) {
           setLaunchNote({ error: true, text: outcome.text });
           return;
         }
+        // Each project's maximum and each task-bound worker's profile as the server has them now, not as the page read
+        // them (docs/worker-templates.md#launch-agent): another window may have lowered a maximum since.
+        const permissionsNow = async () => {
+          try {
+            const view = await api.launchPermissions();
+            if (mounted.current) { setPermissionsView(view); setPermissionsError(null); }
+            return view;
+          } catch (error) {
+            throw new Error(`Cannot check the permissions right before the launch (${String((error as Error).message || error)}): try again.`);
+          }
+        };
+        const view = await permissionsNow();
+        const launched = seats.map((seat) => profileNow(seat, view));
         // Only new sessions take an account, their own driver's and pin's: a running employee's session keeps the one it
         // started with, and its launch carries none. A new session's command is built again under the account the
         // server answered, which decides what runs (docs/accounts.md#command), so the command never names an account's
-        // own command without that account.
-        const launches = seats.map((seat) => {
-          if (seat.kept) return seat.launch;
+        // own command without that account. Each one is built with the profile allowed now, which the broker records.
+        const launches = seats.map((seat, index): TerminalSessionLaunch => {
+          const profile = launched[index]!;
+          if (seat.kept) return { ...seat.launch, ...(profile === seat.profile ? {} : seat.build(null, profile)), profile };
           const account = outcome.accounts.get(`${accountDriverForSoftware(seat.software)}|${seat.pin}`);
-          return account ? { ...seat.launch, ...seat.build(account), account } : { ...seat.launch, ...seat.build(null) };
+          return account ? { ...seat.launch, ...seat.build(account, profile), account, profile }
+            : { ...seat.launch, ...seat.build(null, profile), profile };
         });
         setAccountNote(outcome.text);
-        // A project folder missing on a host is cloned once Human agrees, then those employees launch again.
-        return launchWithClone(hub, launches, openInTerminal, cloneFlow.ui)
-          .then((result) => {
-            // Each employee started resumes there next time too, whatever the sheet's Host says then, with the
-            // account it started under when its conversation is in several accounts' folders, and with the permission
-            // profile it started with (docs/worker-templates.md#launch-agent).
-            const started = seats.flatMap((seat, index) => !seat.kept && result.names[index]
-              ? [{ seat, session: result.names[index]!, account: launches[index]!.account?.id }] : []);
-            const named = started.filter(({ seat }) => seat.name);
-            if (named.length) {
-              const next = { ...tunes };
-              for (const { seat, account } of named) {
-                next[seat.name!] = { ...emptyTune(), ...next[seat.name!], host: seat.launch.host ?? "", ...(account ? { lastAccount: account } : {}),
-                  profile: seat.profile };
-              }
-              setTunes(next);
-              remember({ tunes: next });
-            }
-            // A new employee has no name yet: its place waits under its session's until it joins and reports it.
-            rememberSessionPlaces(Object.fromEntries(started.filter(({ seat }) => !seat.name).map(({ seat, session, account }) =>
-              [session, { host: seat.launch.host ?? "", ...(account ? { account } : {}), profile: seat.profile }])));
-            const note = describeLaunch(launches, result);
-            setLaunchNote(note);
-            if (note?.error) return;
-            markDone(openInTerminal ? terminalKey : backgroundKey);
-          });
+        // A project folder missing on a host is cloned once Human agrees, then those employees launch again: checked
+        // against the server's permissions once more right before.
+        const result = await launchWithClone(hub, launches, openInTerminal, cloneFlow.ui, {
+          rebuild: async (indices) => {
+            const again = await permissionsNow();
+            return indices.map((index) => {
+              const seat = seats[index]!, launch = launches[index]!;
+              const profile = profileNow(seat, again);
+              if (profile === launched[index]) return launch;
+              launched[index] = profile;
+              return { ...launch, ...seat.build(launch.account ?? null, profile), profile };
+            });
+          },
+        });
+        // Only a session the broker created runs this launch's command: one reused (still running, or started by
+        // another window meanwhile) keeps what it started with. Each employee created resumes there next time too,
+        // whatever the sheet's Host says then, with the account it started under when its conversation is in several
+        // accounts' folders, and with the permission profile it started with (docs/worker-templates.md#launch-agent).
+        const created = seats.flatMap((seat, index) => {
+          const session = result.names[index];
+          return session && result.created.includes(session)
+            ? [{ seat, session, account: launches[index]!.account?.id, profile: launched[index]! }] : [];
+        });
+        rememberPlaces(Object.fromEntries(created.filter(({ seat }) => seat.name).map(({ seat, account, profile }): [string, Place] =>
+          [seat.name!, { host: seat.launch.host ?? "", ...(account ? { account } : {}), profile }])));
+        // A new employee has no name yet: its place waits under its session's until an employee of its project that
+        // joined since the launch reports that session.
+        rememberSessionPlaces(Object.fromEntries(created.filter(({ seat }) => !seat.name).map(({ seat, session, account, profile }):
+          [string, SessionPlace] => [session, { host: seat.launch.host ?? "", ...(account ? { account } : {}), profile,
+            project: seat.launch.project }])), startedAt);
+        const note = describeLaunch(launches, result);
+        // A maximum lowered since the sheet read it: the launch went at the maximum, and the sheet says so.
+        const lowered = created.filter(({ seat, profile }) => seat.worker === null && profile !== seat.profile)
+          .map(({ seat, profile }) => `${seat.name ?? `the new ${role}`} with ${PERMISSION_PROFILE_LABELS[profile]}`);
+        setLaunchNote(note ?? (lowered.length ? { error: false,
+          text: `A permission maximum was lowered meanwhile, so ${lowered.join(", ")} started at it.` } : null));
+        if (note?.error) return;
+        markDone(openInTerminal ? terminalKey : backgroundKey);
       })
       .catch((error: Error) => setLaunchNote({ error: true, text: error.message }))
       .finally(() => setLaunching(false));
@@ -877,9 +983,9 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
               remember({ model: next.model, effort: next.effort });
             }}
           />
-          <LaunchPermissions software={software} value={launchProfile} maximum={projectMaximum(project)}
+          <LaunchPermissions software={software} value={launchProfile} maximum={maximumOf(project)}
             picked={project && Object.hasOwn(profiles, project.slug) ? profiles[project.slug] : undefined}
-            note={resume ? "Each employee resumes with the permissions its last launch had, as its card says; these are for employees whose permissions are not known." : null}
+            note={resume ? "Each employee resumes with the permissions its last launch had, as its card says; these are for employees whose permissions are not known. A task-bound worker keeps its template's." : null}
             onChange={(next) => {
               const slug = project?.slug ?? projectSlug;
               const updated = { ...profiles, [slug]: next };
@@ -1151,27 +1257,44 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                         </select>
                       </label>
                     )}
-                    <label>
-                      Permissions
-                      <select value={tune?.profile ? cappedPermissionProfile(tune.profile, projectMaximum(block.hive)) : ""} disabled={kept}
-                        onChange={(e) => setTune(block.agent.name, { profile: (e.target.value || undefined) as TemplatePermissionProfile | undefined })}>
-                        <option value="">Same as above ({PERMISSION_PROFILE_LABELS[sheetProfile(profiles, block.hive)]})</option>
-                        {launchPermissionProfiles(projectMaximum(block.hive)).map((profile) => (
-                          <option key={profile} value={profile}>{PERMISSION_PROFILE_LABELS[profile]}</option>
-                        ))}
-                      </select>
-                    </label>
-                    {!kept && tune?.profile && tune.profile !== block.profile && (
+                    {!kept && block.worker === null && (
+                      <label>
+                        Permissions
+                        <select value={tune?.profile ? cappedPermissionProfile(tune.profile, maximumOf(block.hive)) : ""}
+                          onChange={(e) => setTune(block.agent.name, { profile: (e.target.value || undefined) as TemplatePermissionProfile | undefined })}>
+                          <option value="">
+                            {tune?.lastProfile
+                              ? `As its last launch (${PERMISSION_PROFILE_LABELS[cappedPermissionProfile(tune.lastProfile, maximumOf(block.hive))]})`
+                              : `Same as above (${PERMISSION_PROFILE_LABELS[sheetProfile(profiles, block.hive, maximums)]})`}
+                          </option>
+                          {launchPermissionProfiles(maximumOf(block.hive)).map((profile) => (
+                            <option key={profile} value={profile}>{PERMISSION_PROFILE_LABELS[profile]}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    {!kept && block.worker === null && (tune?.profile ?? tune?.lastProfile) && (tune?.profile ?? tune?.lastProfile) !== block.profile && (
                       <p className="help-p">
-                        {PERMISSION_PROFILE_LABELS[tune.profile]} is above {block.hive?.name ?? "its project"}'s permission maximum now: it
-                        launches with {PERMISSION_PROFILE_LABELS[block.profile]}.
+                        {PERMISSION_PROFILE_LABELS[(tune?.profile ?? tune?.lastProfile)!]} is above {block.hive?.name ?? "its project"}'s permission
+                        maximum now: it launches with {PERMISSION_PROFILE_LABELS[block.profile]}.
+                      </p>
+                    )}
+                    {!kept && block.worker !== null && block.profileKnown && (
+                      <p className="help-p">
+                        Permissions: {PERMISSION_PROFILE_LABELS[block.profile]}, as its worker template's launch decided. Launch agent
+                        never changes a task-bound worker's; its brain can relaunch it with others.
                       </p>
                     )}
                     {!kept && !permissionProfileApplied(softwareFamily(block.software), block.profile) && (
                       <p className="help-p">{permissionProfileEffect(softwareFamily(block.software), block.profile)}</p>
                     )}
+                    {!kept && hivemindToolsNote(block.software, block.profile) && <p className="help-p">{hivemindToolsNote(block.software, block.profile)}</p>}
                     {kept ? (
-                      <p className="help-p">Running{block.host ? ` on ${hostLabel(block.host)}` : ""}: it keeps its session, host, account and permissions.</p>
+                      <p className="help-p">
+                        Running{block.host ? ` on ${hostLabel(block.host)}` : ""}: it keeps its session, host, account and permissions
+                        {runningProfile(block) ? ` (${PERMISSION_PROFILE_LABELS[runningProfile(block)!]})` : ""}.
+                        {!block.ok && ` It is left out of this launch: if its session ended, its command could not be built (${block.error}).`}
+                      </p>
                     ) : found && (
                       <p className="help-p" id={`launch-card-where-${block.agent.id}`}>
                         Last conversation on {hostLabel(found.host)}{found.folder ? `, in ${found.folder}` : ""}
@@ -1201,7 +1324,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                       onChange={(next) => setTune(block.agent.name, next)}
                     />
                     {resumeAgentId && !software.trim() ? <p className="help-p">Choose software to build this launch.</p> :
-                      block.ok ? <pre className="launch-pre">{block.text}</pre> : <p className="help-p">{block.error}</p>}
+                      block.ok ? <pre className="launch-pre">{block.text}</pre> : !kept && <p className="help-p">{block.error}</p>}
                   </article>
                   );
                 })}

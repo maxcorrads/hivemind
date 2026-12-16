@@ -50,10 +50,15 @@ export type Tune = {
    */
   lastAccount?: string;
   /**
-   * The permission profile it resumes with (docs/worker-templates.md#launch-agent): the one its last launch from
-   * Hivemind.app started with, or the one chosen on its card since. Absent: not known, so the sheet's Permissions.
+   * The permission profile chosen on its card (docs/worker-templates.md#launch-agent): Resume same employees starts it
+   * with this one. Absent: the one its last launch had (`lastProfile`), else the sheet's Permissions.
    */
   profile?: TemplatePermissionProfile;
+  /**
+   * The permission profile its last launch from Hivemind.app started a session with (not a pick): written only once the
+   * broker reports that session created, by the launch or by restart recovery, never by an edit of the card.
+   */
+  lastProfile?: TemplatePermissionProfile;
 };
 
 export const emptyTune = (): Tune => ({ software: "", model: "", effort: "", conversation: "" });
@@ -138,6 +143,7 @@ function readTune(raw: Record<string, unknown>): Tune {
   if (typeof raw.account === "string" && raw.account.trim() && raw.account.length <= 64) tune.account = raw.account.trim();
   if (typeof raw.lastAccount === "string" && raw.lastAccount.trim() && raw.lastAccount.length <= 64) tune.lastAccount = raw.lastAccount.trim();
   if (isTemplatePermissionProfile(raw.profile)) tune.profile = raw.profile;
+  if (isTemplatePermissionProfile(raw.lastProfile)) tune.lastProfile = raw.lastProfile;
   const found = raw.found as Record<string, unknown> | undefined;
   if (found && typeof found === "object" && typeof found.id === "string" && found.id &&
       (found.host === "" || (typeof found.host === "string" && HOST_ID_PATTERN.test(found.host))) &&
@@ -241,23 +247,45 @@ export function saveLaunchSettings(next: LaunchSettings) {
   }
 }
 
+/**
+ * Fired on `window` when the stored cards learned where an employee runs or what it started with (rememberPlaces,
+ * rememberTunes): an open Launch sheet takes it in, so a later change of its own never puts back what it had read.
+ */
+export const LAUNCH_CARDS_EVENT = "hivemind-launch-cards";
+
+function cardsChanged() {
+  if (typeof window !== "undefined") window.dispatchEvent(new window.CustomEvent(LAUNCH_CARDS_EVENT));
+}
+
+/**
+ * `card` with what the stored cards know of its last launch (`lastAccount`, `lastProfile`), which only launches and
+ * restart recovery write (rememberPlaces, rememberTunes): a card the Launch sheet read before is never newer.
+ */
+export function withLastLaunch(card: Tune, stored: Tune | undefined): Tune {
+  const next = { ...card };
+  if (stored?.lastAccount) next.lastAccount = stored.lastAccount;
+  if (stored?.lastProfile) next.lastProfile = stored.lastProfile;
+  return next;
+}
+
 /** Merges `tunes` into the stored settings' cards: what restart recovery learned of each employee it resumed. */
 export function rememberTunes(tunes: Record<string, Tune>) {
   if (Object.keys(tunes).length === 0) return;
   const settings = loadLaunchSettings();
   saveLaunchSettings({ ...settings, tunes: { ...settings.tunes, ...tunes } });
+  cardsChanged();
 }
 
 /**
- * Where an employee last ran: its host ("" for this Mac) and, when Hivemind.app started it, its account and its
- * permission profile.
+ * Where an employee last ran: its host ("" for this Mac) and, when Hivemind.app started its session, its account and
+ * the permission profile it started with.
  */
 export type Place = { host: string; account?: string; profile?: TemplatePermissionProfile };
 
 /**
  * Remembers where each employee (by name) last ran, on its card, whatever launched it (docs/remote-hosts.md#launch):
- * its Host, its account as `lastAccount` and the permission profile it started with. A card's other fields stay.
- * Saves only what changed.
+ * its Host, its account as `lastAccount` and the permission profile it started with as `lastProfile`. A card's other
+ * fields, its own Permissions pick among them, stay. Saves only what changed.
  */
 export function rememberPlaces(places: Record<string, Place>) {
   const settings = loadLaunchSettings();
@@ -267,10 +295,13 @@ export function rememberPlaces(places: Record<string, Place>) {
     if (!name || name === "__proto__") continue;
     const card = tunes[name] ?? emptyTune();
     const account = place.account ?? card.lastAccount;
-    const profile = place.profile ?? card.profile;
-    if (card.host === place.host && card.lastAccount === account && card.profile === profile) continue;
-    tunes[name] = { ...card, host: place.host, ...(account ? { lastAccount: account } : {}), ...(profile ? { profile } : {}) };
+    const profile = place.profile ?? card.lastProfile;
+    if (card.host === place.host && card.lastAccount === account && card.lastProfile === profile) continue;
+    tunes[name] = { ...card, host: place.host, ...(account ? { lastAccount: account } : {}), ...(profile ? { lastProfile: profile } : {}) };
     changed = true;
   }
-  if (changed) saveLaunchSettings({ ...settings, tunes });
+  if (changed) {
+    saveLaunchSettings({ ...settings, tunes });
+    cardsChanged();
+  }
 }

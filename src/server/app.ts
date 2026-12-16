@@ -105,6 +105,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json(launchContext(hive.home, serverOrigin(c.req.url), slug ? hive.projects.getProjectBySlug(slug) : undefined, host));
   });
   // The remote hosts Server.app reported (docs/remote-hosts.md#hosts): id, label and online only; empty with no host.
+  // Launch agent's permission maxima and task-bound workers' profiles as they are now (docs/worker-templates.md#launch-agent).
+  ui.get("/launch-permissions", c => c.json(hive.workerOrchestration.launchPermissions()));
   ui.get("/hosts", c => {
     hive.identity.getAgent("human");
     return c.json({ hosts: hive.hosts.list() });

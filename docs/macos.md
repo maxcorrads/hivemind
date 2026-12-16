@@ -244,9 +244,13 @@ the agent's CLI runs with: Read-only, Development or Full, up to the project's
 **Permission maximum** (Project settings), or Unmanaged, which passes nothing, as
 before profiles, and is what a project starts with. The sheet remembers the pick
 per project, the command preview shows what it adds, and a CLI flag that sets
-permissions itself is refused beside a profile. With **Resume same employees**
-each card has its own **Permissions**: the profile its last launch had, else
-**Same as above**.
+permissions itself is refused beside a profile. Right before each launch the
+sheet checks the maximum with the server again, so one lowered in another
+window is never exceeded. With **Resume same employees** each card has its own
+**Permissions**: a pick of its own, else **As its last launch** (the profile
+its last launch started with), else **Same as above**. A running employee's
+card shows the permissions its session has, and a task-bound worker's its
+template's, with nothing to pick.
 
 **After a restart.** When the Mac (or a remote host) restarted, the agents'
 tmux sessions are gone. Hivemind.app then shows **N agents were running before

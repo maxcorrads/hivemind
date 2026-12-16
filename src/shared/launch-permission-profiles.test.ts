@@ -8,7 +8,7 @@ import { childEnv } from "../test-support/child-process.ts";
 import { remoteHivemindCli, REMOTE_SUPPORT_FOLDER } from "./hosts.ts";
 import { buildLaunchBlock, buildLaunchCommand, buildLaunchPrompt, CLAUDE_SETTINGS_FLAG, shSingleQuote, type LaunchInput } from "./launch-prompt.ts";
 import { cliLaunchArgs } from "./package-root.ts";
-import { claudePermissions, PERMISSION_PROFILES, permissionProfileFlags } from "./permission-profiles.ts";
+import { claudePermissions, CURSOR_HIVEMIND_TOOLS, hivemindToolsApproved, PERMISSION_PROFILES, permissionProfileFlags } from "./permission-profiles.ts";
 
 // CLI permission profiles at launch (#426): what a worker template's profile adds to each CLI's command. The shells
 // run the commands with a function standing in for the CLI, so no model is ever started.
@@ -32,10 +32,12 @@ const capture = (name: string) =>
 test("Codex gets its sandbox and approval policy for each profile, before the model and the conversation", () => {
   for (const [profile, sandbox] of [["read-only", "-s read-only"], ["development", "-s workspace-write -c sandbox_workspace_write.network_access=true " +
     `-c 'sandbox_workspace_write.writable_roots=[".git"]'`], ["full", "-s danger-full-access"]] as const) {
-    assert.equal(permissionProfileFlags("codex", profile), `${sandbox} -a never ${CODEX_MCP}`);
+    // Its MCP process learns the profile too (docs/worker-templates.md#launch-agent).
+    const tools = `${CODEX_MCP} -c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=${profile}`;
+    assert.equal(permissionProfileFlags("codex", profile), `${sandbox} -a never ${tools}`);
     for (const software of ["codex", "codex2", "bin/codex-work"]) {
       const block = buildLaunchBlock({ ...worker, software, model: "gpt-6", effort: "high", permissionProfile: profile, conversation: CONVERSATION });
-      assert.ok(block.startsWith(`HIVEMIND_ROLE='worker' ${software} ${sandbox} -a never ${CODEX_MCP} -m gpt-6 -c model_reasoning_effort=high resume ${CONVERSATION} '`),
+      assert.ok(block.startsWith(`HIVEMIND_ROLE='worker' ${software} ${sandbox} -a never ${tools} -m gpt-6 -c model_reasoning_effort=high resume ${CONVERSATION} '`),
         block.slice(0, 200));
     }
   }
@@ -46,7 +48,8 @@ test("Codex gets its sandbox and approval policy for each profile, before the mo
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), ["-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true",
       "-c", 'sandbox_workspace_write.writable_roots=[".git"]', "-a", "never", "-c",
-      "mcp_servers.hivemind.default_tools_approval_mode=approve", "--search", buildLaunchPrompt(input)]);
+      "mcp_servers.hivemind.default_tools_approval_mode=approve", "-c", "mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=development",
+      "--search", buildLaunchPrompt(input)]);
   }
 });
 
@@ -101,8 +104,10 @@ test("a brain from Launch agent gets its profile from the same builder, and Deve
   for (const codexMcpFlags of [false, true]) {
     const block = buildLaunchBlock({ ...brain, permissionProfile: "development", hivemindMcp: mcp, codexMcpFlags });
     assert.ok(block.startsWith(`HIVEMIND_ROLE='brain' codex ${development} `), block.slice(0, 300));
-    assert.ok(development.endsWith(CODEX_MCP), "Hivemind's own tools never wait for an approval");
-    if (codexMcpFlags) assert.match(block, / -c 'mcp_servers\.hivemind\.command="\/fixture\/node"' /);
+    assert.ok(development.includes(` ${CODEX_MCP} `), "Hivemind's own tools never wait for an approval");
+    // Its MCP process learns the profile from the same table, beside the server's other variables on a remote host.
+    assert.ok(development.endsWith(" -c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=development"));
+    if (codexMcpFlags) assert.match(block, / -c 'mcp_servers\.hivemind\.command="\/fixture\/node"' .* -c 'mcp_servers\.hivemind\.env\.HIVEMIND_URL=/);
   }
   // Claude: the settings file the launch's own command writes allows every tool of the server named `hivemind`.
   const home = path.join(temp(t), "clients");
@@ -117,10 +122,28 @@ test("a brain from Launch agent gets its profile from the same builder, and Deve
   const settings = JSON.parse(readFileSync(argv[1]!, "utf8")) as { permissions: { defaultMode: string; allow: string[] } };
   assert.equal(settings.permissions.defaultMode, "dontAsk");
   assert.ok(settings.permissions.allow.includes("mcp__hivemind"));
-  assert.deepEqual(Object.keys(JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!).mcpServers), ["hivemind"]);
+  const binding = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!) as { mcpServers: Record<string, { env: Record<string, string> }> };
+  assert.deepEqual(Object.keys(binding.mcpServers), ["hivemind"]);
+  // Its MCP process learns the profile from the launch's own binding, so fetch_file follows it (Read-only: out of the workspace).
+  assert.deepEqual(binding.mcpServers.hivemind!.env, { ...mcp.env, HIVEMIND_ROLE: "brain", HIVEMIND_PERMISSION_PROFILE: "development" });
   assert.equal(argv.at(-1), buildLaunchPrompt(input));
   // A brain's prompt is the same with or without a profile.
   assert.equal(buildLaunchPrompt(input), buildLaunchPrompt({ ...input, permissionProfile: undefined }));
+  // Unmanaged passes nothing, to the MCP process neither.
+  const unmanaged = buildLaunchCommand({ ...input, permissionProfile: "unmanaged" }).command;
+  assert.doesNotMatch(unmanaged, /HIVEMIND_PERMISSION_PROFILE/);
+
+  // Cursor: its CLI takes no approval of Hivemind's tools from a launch, and Launch agent says so rather than promising it.
+  for (const profile of ["development", "full"] as const) {
+    assert.equal(hivemindToolsApproved("cursor", profile), false);
+    const start = buildLaunchBlock({ ...brain, software: "agent", permissionProfile: profile, hivemindMcp: mcp }).split(" '")[0];
+    assert.equal(start, `HIVEMIND_ROLE='brain' agent ${permissionProfileFlags("cursor", profile)}`, "nothing for Hivemind's tools");
+  }
+  assert.match(CURSOR_HIVEMIND_TOOLS, /^The profile does not approve Hivemind's own tools for Cursor: .* allow the hivemind server's tools in Cursor\.$/);
+  for (const family of ["claude", "codex"] as const) {
+    for (const profile of PERMISSION_PROFILES) assert.equal(hivemindToolsApproved(family, profile), true);
+    assert.equal(hivemindToolsApproved(family, "unmanaged"), false, "Unmanaged passes nothing");
+  }
 });
 
 test("Claude starts with the one settings file Hivemind's CLI wrote, tap or not, and does not start without it", t => {

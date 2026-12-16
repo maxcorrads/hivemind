@@ -61,13 +61,14 @@ function RecoveryOffer({ projects, agents }: Props) {
 
   /**
    * The broker stops offering `keep`'s complement: what was resumed, left unchecked, or not anyone's any more. Each
-   * employee's card keeps where it ran, so Resume same employees still starts it there.
+   * employee's card keeps where it ran and what it started with, so Resume same employees still starts it so.
    */
   const dismissAllBut = async (keep: Set<string>, started: ReadonlySet<string> = new Set()) => {
     const places: Record<string, Place> = {};
     for (const { agent, session } of offered) {
       if (keep.has(session.name) || started.has(agent.id)) continue;
-      places[agent.name] = { host: session.host ?? "", ...(session.account ? { account: session.account } : {}) };
+      places[agent.name] = { host: session.host ?? "", ...(session.account ? { account: session.account } : {}),
+        ...(session.profile ? { profile: session.profile } : {}) };
     }
     rememberPlaces(places);
     const names = (terminals.recovery ?? []).map(item => item.name).filter(name => !keep.has(name));
