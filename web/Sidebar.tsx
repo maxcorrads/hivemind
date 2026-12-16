@@ -243,6 +243,9 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
   const archivedChannels = publics.filter(ch => archivedIds.has(ch.id));
   const selectedArchived = sel.kind === "channel" && archivedChannels.some(ch => ch.id === sel.id) ? sel.id : null;
   const archivedSection = useRef<HTMLDetailsElement>(null);
+  // Archived rows exist only while the section is open (or holds the selection): a project with thousands of
+  // finished task channels otherwise re-renders all of them on every live event.
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const hasArchived = archivedChannels.length > 0;
   // Keep native disclosure state (including manual toggles) in the DOM. Reveal
   // a newly selected archived channel, but never collapse it for the Human.
@@ -343,9 +346,9 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
         </div>
         {activeChannels.map(channelRow)}
         {archivedChannels.length > 0 && (
-          <details className="archived-channels" ref={archivedSection}>
+          <details className="archived-channels" ref={archivedSection} onToggle={(event) => setArchivedOpen(event.currentTarget.open)}>
             <summary><ChevronRight size={13} aria-hidden="true" />Archived <span>{archivedChannels.length}</span></summary>
-            {archivedChannels.map(channelRow)}
+            {(archivedOpen || selectedArchived) && archivedChannels.map(channelRow)}
           </details>
         )}
       </div>

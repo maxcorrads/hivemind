@@ -29,8 +29,39 @@ The read state (`GET /api/ui/read-state` and the snapshot) carries `unread`
 (per channel), `forYou` (unread For you per channel, only channels that have
 some), `mentionCounts` (For you per project slug, the sum of its channels) and
 `mutedChannelIds`. One walk over the unread rows computes both per-channel
-counts; the For you page then looks only in channels that have For you
-messages.
+counts and finds the newest unread For you messages (the first page of the
+Unread tab); the snapshot lists the channels once. The server keeps the last
+result with the read revision and the newest message it saw: while the
+revision stays, the next read state walks only the messages that arrived
+since and adds them in (a receipt, "Mark unread", "Mark all read",
+a mute, an archive, a settled task or a moved task thread moves the revision
+and walks everything again, as does a result older than a minute). Anything
+that changes an existing message's unread or For you state without a new
+message must move the read revision. Activity's every-entry page
+in a project with a long history reads the latest 20,000 messages first, and
+every channel only when they do not hold the page: the result is the same.
+
+### When a window fetches the read state
+
+- **Receipts.** The open channel or thread acknowledges the rows it shows: at
+  once when it opens or after a quiet spell, then at most one receipt every 5
+  seconds while new messages keep arriving (older rows it now shows, after a
+  jump or from older history, go at once). Each receipt answers with the whole
+  read state. Leaving the pane (another channel or thread, a search) sends what
+  it showed and had not acknowledged yet at once; a reconnect drops it.
+- **New messages.** A root message that lands in the open channel's live view
+  is acknowledged by that receipt, and Human's own messages change no count:
+  neither fetches the read state. Any other message does, paced to one fetch
+  every 2 seconds.
+- **For you** loads its page again only when the read state changed (a
+  receipt, "Mark all read", a mute, an archive, a settled task), not for every
+  new message: new entries arrive live through the `activity` event.
+- **Other windows.** A `read-state` event for this window's own receipt waits
+  for the receipt's answer, which carries that state, instead of fetching it
+  a second time.
+- **The snapshot** loads when the socket says `hello` (on connect and after
+  each reconnect), once per load; without a `hello` within 5 seconds it loads
+  anyway while the socket retries.
 
 ## Mute
 
@@ -125,8 +156,9 @@ Existing receipt semantics remain: only pages actually committed to the current
 conversation/thread, and on screen, are acknowledged. A DM's messages behind its
 Terminal tab stay mounted but are not read; showing Messages again reads them.
 This is not Mark all read. Other pages,
-unopened threads and later live arrivals remain unread. Requests are cancelled
-or ignored after navigation, including a second badge action or a delayed page.
+unopened threads and later live arrivals remain unread. Loads are cancelled or
+ignored after navigation, including a second badge action or a delayed page;
+the receipts the left pane still owed for rows it showed are sent then.
 
 A pending jump belongs to the navigation intent, not to one HTTP request.
 Reconnect and automatic archive/task refreshes inherit its destination;
