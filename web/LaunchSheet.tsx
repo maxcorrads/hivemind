@@ -1053,8 +1053,8 @@ export function LaunchSheet({
               launchContext.botError ? "Cannot load project tools: " + launchContext.botError :
               "Project bots: " + (launchContext.botDefinitions.map((p) => p.name).join(", ") || "none enabled") + ". Instructions are included; no tool is started here."}
           </p>
-          {launchContext && softwareFamily(software) !== "claude" && <p className="help-p">
-            Use this CLI’s normal Hivemind MCP configuration. Automatic server binding is available for Claude launchers.
+          {launchContext && softwareFamily(software) !== "claude" && !(softwareFamily(software) === "codex" && launchContext.codexMcpFlags) && <p className="help-p">
+            Use this CLI’s normal Hivemind MCP configuration. Automatic server binding is available for Claude launchers, and for Codex on a remote host.
           </p>}
           <p className="help-p">
             One block: command plus prompt. Paste it in a terminal. One chat is one employee. Hive is the Hivemind project name.

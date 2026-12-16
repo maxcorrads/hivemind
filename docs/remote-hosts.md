@@ -235,8 +235,11 @@ it names a path of the control Mac. A host that is not in the catalog answers 40
 command line (`--mcp-config`). So does a Codex launch on a host: the context says `codexMcpFlags`, and the command gets
 `-c mcp_servers.hivemind.<key>=<TOML>` overrides before any subcommand (`codexMcpOverrides` in
 src/shared/launch-prompt.ts): `command`, `args`, each `env` variable, `env_vars = ["HIVEMIND_TMUX_SESSION",
-"HIVEMIND_ROLE"]`, `startup_timeout_sec` and `tool_timeout_sec`, as `hivemind mcp-config --codex` writes them. Codex
-takes `-c` over `config.toml`, so the launch does not depend on the home's block: that block names a runtime version,
+"HIVEMIND_ROLE"]`, `startup_timeout_sec` and `tool_timeout_sec`, as `hivemind mcp-config --codex` writes them, plus
+`enabled = true` and, when the launch has a working folder, `cwd` set to it (Codex's default, so a `cwd` left in the
+home does not win). Codex takes `-c` over `config.toml` key by key and cannot remove a key: a `url` or
+`bearer_token_env_var` left in the home's table (Hivemind never writes either) still makes Codex refuse the server.
+Otherwise the launch does not depend on the home's block: that block names a runtime version,
 and an install keeps only the newest older one (above), so a block left from two versions
 ago names a folder that is gone, and nothing rewrites the block of a home Hivemind does not know (an alias such as
 `CODEX_HOME=~/.codex-work codex`). A launch on this Mac adds nothing: the home's `config.toml` names this Mac's

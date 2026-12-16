@@ -108,10 +108,13 @@ function tomlString(value: string): string {
 
 /**
  * Codex's `-c` overrides that give it `mcp` as its `hivemind` MCP server for one launch, whatever the home's
- * `config.toml` has: what `hivemind mcp-config --codex` writes (command, args, env, env_vars and both timeouts). Each
- * value is TOML, each override one single-quoted word, before any subcommand.
+ * `config.toml` has: what `hivemind mcp-config --codex` writes (command, args, env, env_vars and both timeouts), the
+ * server enabled, and its working folder `cwd` when the launch has one (Codex's default is its own, the same folder),
+ * so a `cwd` left in the home does not win. Codex merges `-c` into the table key by key and cannot remove one: a `url`
+ * or `bearer_token_env_var` there (Hivemind never writes either) still makes Codex refuse the server. Each value is
+ * TOML, each override one single-quoted word, before any subcommand.
  */
-export function codexMcpOverrides(mcp: LaunchContext["hivemindMcp"]): string {
+export function codexMcpOverrides(mcp: LaunchContext["hivemindMcp"], cwd?: string | null): string {
   const set = (key: string, value: string) => "-c " + shSingleQuote(`mcp_servers.hivemind.${key}=${value}`);
   const env = Object.entries(mcp.env).map(([name, value]) => {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`MCP variable ${name} cannot be passed to Codex`);
@@ -124,6 +127,8 @@ export function codexMcpOverrides(mcp: LaunchContext["hivemindMcp"]): string {
     set("env_vars", `[${CODEX_MCP_ENV_VARS.map(tomlString).join(", ")}]`),
     set("startup_timeout_sec", String(MCP_STARTUP_TIMEOUT_SEC)),
     set("tool_timeout_sec", String(MCP_TOOL_TIMEOUT_SEC)),
+    set("enabled", "true"),
+    ...(cwd ? [set("cwd", tomlString(cwd))] : []),
   ].join(" ");
 }
 
@@ -404,8 +409,10 @@ export function buildLaunchCommand(input: LaunchInput): { cwd: string | null; co
     // Accounts apply only to exactly `claude` (accountDriverForSoftware), so an alias never gets the tap.
     software === "claude" ? CLAUDE_SETTINGS_FLAG : "",
     buildModelFlags(software, input.model, input.effort),
+    // Before the extra flags, which may end the options with `--`.
+    input.hivemindMcp && input.codexMcpFlags && softwareFamily(software) === "codex"
+      ? codexMcpOverrides(input.hivemindMcp, launchCwd(input)) : "",
     sanitizeExtraFlags(input.extraFlags ?? ""),
-    input.hivemindMcp && input.codexMcpFlags && softwareFamily(software) === "codex" ? codexMcpOverrides(input.hivemindMcp) : "",
     // Codex's `resume` is a subcommand: after the options, right before the prompt.
     conversation ? conversationArgs(software, conversation) : "",
     input.hivemindMcp && softwareFamily(software) === "claude"
@@ -433,8 +440,13 @@ export function buildLaunchCommand(input: LaunchInput): { cwd: string | null; co
   // This is fixed from the authenticated launch role, never from a template or user environment.
   // Codex passes it to the MCP subprocess through env_vars; Claude receives it in its per-launch binding above.
   const invoke = `HIVEMIND_ROLE=${shSingleQuote(input.role)} ` + [software, flags, promptArg].filter(Boolean).join(" ");
+  return { cwd: launchCwd(input), command: invoke };
+}
+
+/** The folder a launch starts in: its workspace when the cd toggle is on, else none. */
+function launchCwd(input: Pick<LaunchInput, "workspacePath" | "cdWorktree">): string | null {
   const tree = sanitizeWorkspacePath(input.workspacePath);
-  return { cwd: input.cdWorktree && tree ? tree : null, command: invoke };
+  return input.cdWorktree && tree ? tree : null;
 }
 
 /**

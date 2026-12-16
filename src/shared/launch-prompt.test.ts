@@ -200,6 +200,7 @@ test("a Codex launch on a host passes the Hivemind MCP as -c overrides before re
     `mcp_servers.hivemind.env_vars=["HIVEMIND_TMUX_SESSION", "HIVEMIND_ROLE"]`,
     `mcp_servers.hivemind.startup_timeout_sec=${MCP_STARTUP_TIMEOUT_SEC}`,
     `mcp_servers.hivemind.tool_timeout_sec=${MCP_TOOL_TIMEOUT_SEC}`,
+    `mcp_servers.hivemind.enabled=true`,
   ].flatMap(value => ["-c", value]);
   const shells = process.platform === "darwin" ? [["zsh", "-f"], ["/bin/bash", "-f"]] : [["/bin/bash", "-f"]];
   for (const software of ["codex", "codex-work"]) {
@@ -216,6 +217,12 @@ test("a Codex launch on a host passes the Hivemind MCP as -c overrides before re
       }
     }
   }
+  // The launch's folder becomes the server's cwd, so one left in the home does not win; the overrides come before
+  // extra flags, which may end the options with `--`.
+  const inFolder = { ...base, software: "codex", extraFlags: "--search --", hivemindMcp: mcp, codexMcpFlags: true };
+  const command = buildLaunchCommand(inFolder).command;
+  assert.ok(command.includes(` -c 'mcp_servers.hivemind.cwd="/tmp/hive-work"' --search -- `), command);
+  assert.equal(buildLaunchCommand(inFolder).cwd, "/tmp/hive-work");
   // This Mac's launches keep the home's config.toml; no other CLI gets Codex's overrides.
   assert.doesNotMatch(buildLaunchBlock({ ...base, hivemindMcp: mcp }), /mcp_servers/);
   assert.doesNotMatch(buildLaunchBlock({ ...base, codexMcpFlags: true }), /mcp_servers/);
