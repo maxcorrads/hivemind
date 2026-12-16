@@ -133,7 +133,7 @@ export function App() {
   // A browser knows once the snapshot is in; Hivemind.app says `start` right after the page is ready, at its own start.
   const [native] = useState(() => inNativeApp());
   const [startSettled, setStartSettled] = useState(false);
-  useConversationLoads({ selectedChannelId, threadId, missingChannel, query: search.query, hive,
+  useConversationLoads({ selectedChannelId, threadId, missingChannel, searching: search.searching, hive,
     channel: channelPane, thread: threadState, setErr, receipts: startSettled });
   useFinishedJobsSeen({ finished: snap?.needsYou?.finishedThreads, selectedChannelId, threadId, missingChannel,
     thread: threadState, reconnectTick: hive.reconnectTick, setErr });

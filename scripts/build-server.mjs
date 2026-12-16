@@ -22,7 +22,7 @@ const result = await build({
   splitting: true,
   format: "esm",
   platform: "node",
-  target: "node22.13",
+  target: "node24",
   packages: "external",
   chunkNames: "chunks/[name]-[hash]",
   legalComments: "none",

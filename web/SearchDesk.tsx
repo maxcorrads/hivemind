@@ -74,7 +74,7 @@ export function SearchDesk({
           Clear
         </button>
       </header>
-      <div className="stream">
+      <div className="stream" aria-busy={busy}>
         {hits.length === 0 && !busy && <div className="empty">No messages match in this hive.</div>}
         {busy && hits.length === 0 && <div className="empty">Searching…</div>}
         {hits.map((hit) => {

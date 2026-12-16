@@ -30,8 +30,7 @@ import type { Diagnostics } from "./diagnostics.ts";
  *   connection holds (`hivemind gc`, a backup) fails at once with SQLITE_BUSY
  *   for the caller to retry later, instead of blocking the event loop. The
  *   busy timeout is restored before the effects run. Nested calls ignore it.
- * - Never consults DatabaseSync.isTransaction (absent on Node 22.13.0); the
- *   depth counter is the source of truth.
+ * - The depth counter is the source of truth for nesting.
  */
 export type TransactionOptions = { immediate?: boolean; wait?: boolean };
 

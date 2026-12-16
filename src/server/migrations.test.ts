@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { Hive } from "./hive.ts";
 import { applyMigrations, LATEST_VERSION, MIGRATIONS } from "./migrations/index.ts";
-import { failWrites, findRow } from "./test-fixtures.ts";
+import { allRows, failWrites, findRow } from "./test-fixtures.ts";
 
 function temp(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-migrations-"));
@@ -48,7 +48,7 @@ function snapshot(file: string) {
   try {
     const schema = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").all();
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[];
-    const rows = tables.map(({ name }) => [name, db.prepare(`SELECT * FROM "${name.replaceAll('"', '""')}" ORDER BY rowid`).all()]);
+    const rows = tables.map(({ name }) => [name, allRows(db, name)]);
     const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
     return { schema, rows, version: { user_version } };
   } finally { db.close(); }

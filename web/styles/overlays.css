@@ -258,6 +258,8 @@
 /* ---- Search results ------------------------------------------------------------------------------------------------ */
 .inbox-item:has(> .search-hit-open) { border-bottom: 1px solid var(--line); }
 .search-hit-open .msg:hover { background: transparent; }
+/* The previous query's hits stay while the refined query loads. */
+.stream[aria-busy="true"] .search-hit-open { opacity: 0.6; }
 .open-link { font-size: 12.5px; color: var(--accent); }
 
 /* Restart recovery (web/RestartRecovery.tsx) and a clone on a host (web/CloneLaunch.tsx). */

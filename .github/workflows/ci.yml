@@ -171,79 +171,6 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  unit_node22:
-    name: Unit / Node ${{ matrix.node }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        # 22.13.0 is the engines floor; 22.x tracks the latest Node 22 release
-        # so node:sqlite / runtime changes in newer 22 minors are caught early.
-        node: ['22.13.0', '22.x']
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Install locked dependencies
-        run: npm ci
-
-      - name: Unit contracts
-        run: node scripts/run-logged.mjs artifacts/unit-node${{ matrix.node }}.log npm run test:unit
-
-      - name: Retain redacted failing unit log
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-node-${{ matrix.node }}-unit
-          path: artifacts/unit-node${{ matrix.node }}.log
-          retention-days: 7
-          if-no-files-found: ignore
-
-  integration_node22:
-    name: Integration / Node ${{ matrix.node }} / shard ${{ matrix.shard }}/4
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        node: ['22.13.0', '22.x']
-        shard: [1, 2, 3, 4]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Install locked dependencies
-        run: npm ci
-
-      - name: Integration shard
-        run: |
-          node scripts/run-logged.mjs artifacts/integration-node${{ matrix.node }}-${{ matrix.shard }}.log npm run test:integration -- \
-            --hivemind-shard=${{ matrix.shard }}/4
-
-      - name: Retain redacted failing integration log
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tests-node-${{ matrix.node }}-integration-${{ matrix.shard }}
-          path: artifacts/integration-node${{ matrix.node }}-${{ matrix.shard }}.log
-          retention-days: 7
-          if-no-files-found: ignore
-
   # The required aggregate. macos_compat is the Node suite's own macOS lane;
   # the Apple app job (macos_apps) is informational and must never be listed
   # here, so a macOS or Xcode runner problem cannot block a merge.
@@ -265,23 +192,6 @@ jobs:
           test "$INTEGRATION_RESULT" = success
           test "$MACOS_RESULT" = success
           test "$BROWSER_RESULT" = success
-
-  tests_node22:
-    name: Tests / Node 22.13.0
-    needs: [unit_node22, integration_node22]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      # Historical required check name; it gates both the 22.13.0 floor and
-      # the 22.x latest lane so a regression in a newer Node 22 release blocks.
-      - name: Require every Node 22 (22.13.0 floor and 22.x latest) test shard
-        env:
-          UNIT_RESULT: ${{ needs.unit_node22.result }}
-          INTEGRATION_RESULT: ${{ needs.integration_node22.result }}
-        run: |
-          test "$UNIT_RESULT" = success
-          test "$INTEGRATION_RESULT" = success
 
   browser:
     name: Browser / Chromium

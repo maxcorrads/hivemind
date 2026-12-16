@@ -10,10 +10,12 @@ test("search query keeps quoted phrases and caps tokens", () => {
   assert.equal(parseSearchQuery("a ".repeat(20)).length, 8);
 });
 
-test("live search waits for two ASCII chars but accepts a seq or a mark", () => {
+test("live search waits for three ASCII chars (the index's trigrams) but accepts a seq or a mark", () => {
   assert.equal(isLiveSearchQuery(""), false);
   assert.equal(isLiveSearchQuery("a"), false);
-  assert.equal(isLiveSearchQuery("oa"), true);
+  assert.equal(isLiveSearchQuery("oa"), false);
+  assert.equal(isLiveSearchQuery(" oa "), false);
+  assert.equal(isLiveSearchQuery("oau"), true);
   assert.equal(isLiveSearchQuery("3"), true);
   assert.equal(isLiveSearchQuery("✅"), true);
   assert.equal(isLiveSearchQuery("你"), true);

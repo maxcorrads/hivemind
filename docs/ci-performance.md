@@ -54,9 +54,9 @@ These are scheduling weights, not claims that they capture every millisecond in 
 
 - Ubuntu is the primary CI platform for quality/build/package, Node tests and Chromium. This avoids scheduling the parallel shard fan-out against the much smaller hosted macOS concurrency pool.
 - Node 24: unit and four timing-balanced integration shards run independently on Ubuntu.
-- Node 22.13.0: the same full unit/integration scope is retained on Ubuntu and integration is split into four timing-balanced shards. Compatibility coverage is **not** reduced to a smoke subset; the earlier two-shard compromise was only necessary while the fan-out competed for scarce macOS runners.
+- Node 22.13.0 (until the minimum became Node 24, below): the same full unit/integration scope was retained on Ubuntu and integration was split into four timing-balanced shards.
 - One focused `macOS compatibility` job runs the launch shell contracts with native macOS zsh. Linux uses bash for the cross-platform shell argument contracts and does not install zsh on every ephemeral runner; zsh-only syntax validation remains native to macOS.
-- The historical required gates `Tests / Node 24` and `Tests / Node 22.13.0` remain. `Tests / Node 24` aggregates its unit/integration producers, the native macOS compatibility job **and** `Browser / Chromium`, so branch protection cannot silently omit the platform or browser checks.
+- The required gate `Tests / Node 24` remains (`Tests / Node 22.13.0` went with the Node 22 lanes). `Tests / Node 24` aggregates its unit/integration producers, the native macOS compatibility job **and** `Browser / Chromium`, so branch protection cannot silently omit the platform or browser checks.
 - Normal Node 24 unit/integration jobs collect LCOV alongside their ordinary redacted logs. A lightweight `Coverage` aggregator merges those artifacts and enforces the unchanged 80% line / 75% branch / 75% function thresholds. There is no third full test execution in CI.
 - Playwright browser downloads are cached by OS + lockfile and installed only on a cache miss. Ubuntu installs the required Chromium system dependencies explicitly.
 - setup-node's npm download cache is enabled; `node_modules` is not cached.
@@ -88,8 +88,5 @@ The final topology therefore keeps the previously validated Node 24 assignment w
 
 Issue #160 adds a `22.x` lane next to the `22.13.0` floor: the Node 22 unit job and its four integration shards run as a `node × shard` matrix, so CI tests 22.13.0 (the `engines` minimum), the latest Node 22 release and Node 24. Storage relies on `node:sqlite` (`DatabaseSync`), which is still experimental in Node 22; the latest lane surfaces behaviour changes in newer 22 minors before users hit them. Both Node 22 lanes feed the historical required check `Tests / Node 22.13.0`, whose name is kept for branch protection. The extra lane adds five short Ubuntu jobs that run in parallel with the existing ones: more runner-minutes, no extra critical-path latency.
 
-Node 22 reaches end of life in **April 2027**. Plan:
-
-- Until then, keep `engines.node` at `>=22.13.0` and keep both the floor and the `22.x` lane.
-- At Node 22 EOL, raise `engines.node` to the tested Node 24 floor, replace the Node 22 lanes with that floor plus a `24.x` latest lane, add the next LTS line as the current lane, and update the required status checks in the `main` ruleset in the same change.
+Message search (#460) needs SQLite's FTS5, which Node's bundled SQLite includes only from Node 22.16 (and in Node 24). Since Hivemind ships to users only in the macOS apps, which bundle Node 24.21, the minimum became Node 24 then: `engines.node` is `>=24`, and the Node 22 lanes and their `Tests / Node 22.13.0` gate were removed from CI. At the next LTS line, add it as a lane next to Node 24.
 - Dependabot (`.github/dependabot.yml`) opens weekly grouped patch/minor PRs for runtime and development npm dependencies, plus GitHub Actions updates; major updates arrive as individual PRs.

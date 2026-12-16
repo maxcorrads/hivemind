@@ -24,6 +24,7 @@ import { InboxReader } from "./inbox-reader.ts";
 import { removeLegacyIdentityDirs } from "./legacy-identities.ts";
 import { InstanceLockError, acquireInstanceLock, type InstanceLock } from "./instance-lock.ts";
 import { applyMigrations, assertSupportedVersion, hasPendingMigrations, LATEST_VERSION } from "./migrations/index.ts";
+import { requireFts5 } from "./migrations/message-search-index.ts";
 import { NotificationRouter } from "./notifications.ts";
 import { hiveHome } from "./paths.ts";
 import { preparePrivateDatabase } from "./private-database.ts";
@@ -201,6 +202,8 @@ export class Hive {
     try {
       // Refuse a newer or unknown schema before anything (even the journal mode) writes to the file.
       const version = assertSupportedVersion(this.db);
+      // Message search needs FTS5 (Node 24's SQLite): refuse an older Node before the first message would fail.
+      requireFts5(this.db);
       const upgrade = options.standalone && hasPendingMigrations(version) ? ownHomeForUpgrade(this.home, version) : null;
       try {
         this.db.exec("PRAGMA journal_mode = WAL");
