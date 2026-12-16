@@ -58,6 +58,8 @@ export class NeedsYouService {
   private generation = 0;
   private signature: string | null = null;
   private last: NeedsYouSummary | null = null;
+  /** Each stall's session as first matched, by item id: a stall stays bound to it (`stalled`). */
+  private readonly stallSessions = new Map<string, string>();
 
   constructor(private readonly deps: NeedsYouDeps) {}
 
@@ -259,20 +261,33 @@ export class NeedsYouService {
   /**
    * Agents that are not listening: online, with mail queued and no wait in flight (their activity `stalled`), for at
    * least the threshold. Each stall is an item of its own (`stalled:<agent>:<since>`): an agent that listens again and
-   * stops again is a new one. The stall is what this server observed, so a restart starts it again. The agent's session,
-   * matched as for a disconnected agent, is named when the broker lists it; without one the card can only resume.
+   * stops again is a new one. The stall is what this server observed, so a restart starts it again.
+   *
+   * The card names the session the stalled CLI runs in, which Wake up types into and Resume stops: the agent's session,
+   * matched as for a disconnected agent, but only one created before the agent last did anything (`quietSince`, with no
+   * allowance for a host's clock: a doubt names no session). A session made since, under the same name or another, is
+   * a replacement that never answered for the agent; it takes over only once the agent acts from it, which ends this
+   * stall. And a stall stays bound to the session it first named: should another match later, the card names none.
    */
   private stalled(live: Agent[], groups: Map<string, NeedsYouProject>, settings: NeedsYouSettings, at: number,
     match: SessionMatch | null): void {
+    const listed = new Set<string>();
     for (const agent of live) {
       if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || !agent.projectId) continue;
       const group = groups.get(agent.projectId);
       const stall = group ? this.deps.activity.stall(agent, at) : null;
       if (!group || !stall || at - stall.since < settings.stalledAfterMs) continue;
-      const session = match ? agentSession(agent, match) : undefined;
-      group.items.push({ kind: "stalled", id: `stalled:${agent.id}:${stall.since}`, since: stall.since, agent, queued: stall.queued,
-        session: session && match ? shownSession(session, match) : null });
+      const id = `stalled:${agent.id}:${stall.since}`;
+      listed.add(id);
+      const found = match ? agentSession(agent, match) : undefined;
+      const session = found && found.createdAt <= stall.quietSince ? found : undefined;
+      const identity = session && `${sessionKey(session)}@${session.createdAt}`;
+      const bound = this.stallSessions.get(id);
+      if (identity && bound === undefined) this.stallSessions.set(id, identity);
+      group.items.push({ kind: "stalled", id, since: stall.since, agent, queued: stall.queued,
+        session: session && match && (bound === undefined || bound === identity) ? shownSession(session, match) : null });
     }
+    for (const id of this.stallSessions.keys()) if (!listed.has(id)) this.stallSessions.delete(id);
   }
 
   /** Each live agent's claim on the broker's sessions (see `disconnected`); null until Server.app reported them. */

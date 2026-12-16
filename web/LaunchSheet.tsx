@@ -48,7 +48,8 @@ type LaunchSheetProps = {
   resumeAgentId?: string;
   /**
    * Where the resumed agent's stopped session ran (Needs you): a host id, or null for this Mac; undefined when not known.
-   * The Host field starts there, not at the saved pick; a host no longer listed must be replaced deliberately.
+   * The Host field starts there, not at the saved pick; a host no longer listed must be replaced deliberately. Given, the
+   * sheet also looks up the agent's last conversation and the account that holds it as soon as it opens.
    */
   resumeHost?: string | null;
 };
@@ -445,6 +446,16 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       })
       .catch((error: Error) => setConversationNote(`Cannot look for conversations: ${error.message}`));
   };
+
+  // Resumed from Needs you (its stopped session's host given): the agent's last conversation, the account that holds it
+  // and its host are looked up at once, as Find last conversations does, once the hosts and accounts are read; the card
+  // then checks that the account reaches it there (conversationProblem) before anything launches.
+  const foundOnOpen = useRef(false);
+  useEffect(() => {
+    if (!resumeAgentId || resumeHost === undefined || foundOnOpen.current || !hostsRead.done || (!accounts && !accountsError)) return;
+    foundOnOpen.current = true;
+    findConversations();
+  }, [resumeAgentId, resumeHost, hostsRead.done, accounts, accountsError]);
 
   const rememberSoftware = () => {
     const name = software.trim() || "codex";

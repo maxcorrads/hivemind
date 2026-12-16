@@ -16,6 +16,12 @@ import { fairOrder, type NotificationHeader } from '../shared/notifications.ts';
 type Header = NotificationHeader & { addressed: number; urgent: number; routine: boolean };
 type Window = { rows: Header[]; through: number; end: boolean };
 
+/**
+ * How far past its first window an agent's queue is counted for its activity (a stall, docs/needs-you.md): 32 windows,
+ * scanned only when the first one did not reach the end.
+ */
+export const ADDRESSED_SCAN_MAX = 32 * WAIT_SCAN_MAX;
+
 /** Only headers cross the scan boundary. Bodies and files are read after admission checks. */
 export class InboxReader {
   constructor(private db: DatabaseSync, private receipts: InboxDeliveryStore,
@@ -61,11 +67,23 @@ export class InboxReader {
     return { rows, through, end: through >= this.highwater() };
   }
 
-  estimate(actor: Agent): QueueEstimate {
+  /**
+   * The agent's addressed mail after its cursor, its deliveries under way left out. One scan window by default (the
+   * queue estimate the UI shows); with a larger `maxRows`, window after window until the end or that many rows: mail
+   * behind a window of others' chatter still counts (what a stall is told from, ADDRESSED_SCAN_MAX). `exact` once the
+   * scan reached the end.
+   */
+  estimate(actor: Agent, maxRows = WAIT_SCAN_MAX): QueueEstimate {
     const pending = this.receipts.pending(actor.id);
     const reserved = new Set<number>(pending ? JSON.parse(pending.seqs) : []);
-    const window = this.scan(actor, this.cursor(actor));
-    return { atLeast: window.rows.filter(r => r.addressed && !reserved.has(r.seq)).length, exact: window.end };
+    let cursor = this.cursor(actor), atLeast = 0, scanned = 0;
+    for (;;) {
+      const window = this.scan(actor, cursor);
+      atLeast += window.rows.filter(r => r.addressed && !reserved.has(r.seq)).length;
+      scanned += window.rows.length;
+      if (window.end || window.rows.length === 0 || scanned >= maxRows) return { atLeast, exact: window.end };
+      cursor = window.through;
+    }
   }
 
   private label(id: string): string {

@@ -10,7 +10,7 @@ import { showHostsLog } from "./native-bridge.ts";
 import { QuestionCard } from "./QuestionCard.tsx";
 import { RelativeTime } from "./RelativeTime.tsx";
 import { SessionsSheet } from "./SessionsSheet.tsx";
-import { terminalHub, useTerminalState, type TerminalState } from "./use-terminal.ts";
+import { terminalHub, useTerminalState, type TerminalRequestError, type TerminalState } from "./use-terminal.ts";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -208,8 +208,7 @@ function stopIdentity(agent: Agent, target: ReturnType<typeof stopTarget>, prese
 }
 
 /** A confirmation withdrawn because what it was about changed. */
-const sessionChanged = (action: SessionAction) =>
-  `The session changed while you were asked. Check it again before ${action === "wake" ? "typing into" : "stopping"} it.`;
+const SESSION_CHANGED = "The session changed while you were asked. Check it again before stopping it.";
 
 /** Resuming on the session's host needs that host up: checked before anything is stopped. */
 async function destinationProblem(host: { id: string; label: string } | null): Promise<string | null> {
@@ -220,8 +219,8 @@ async function destinationProblem(host: { id: string; label: string } | null): P
 }
 
 /**
- * The exact session a card names, and what Human may do to it after a confirmation: Stop it, Resume (stop it, then open
- * Launch agent on its host) or, for an agent that is not listening, Wake up. Each needs the app's broker to list exactly
+ * The exact session a card names, and what Human may do to it after a confirmation: Stop it, or Resume (stop it, then
+ * open Launch agent on its host). Each, and a stalled agent's Wake up and Open terminal, needs the app's broker to list exactly
  * that session as the agent's (stopTarget): the broker's record of the agent's name, or, for a session launched as a new
  * agent, Human's confirmation of that exact session. A confirmation lasts only while the session, its authority and the
  * agent's presence stay as they were, it is checked again on the broker's latest list right before the action, and the
@@ -242,7 +241,7 @@ function useSessionActions(agent: Agent, agents: Agent[], session: NeedsYouDisco
   useEffect(() => {
     if (!confirm || confirm.identity === identity) return;
     setConfirm(null);
-    setMessage(sessionChanged(confirm.action));
+    setMessage(SESSION_CHANGED);
   }, [confirm, identity]);
   const listedRunning = Boolean(expected && terminals.sessions?.some(entry => entry.name === expected.name &&
     (entry.host ?? null) === expected.host && entry.alive));
@@ -260,40 +259,36 @@ function useSessionActions(agent: Agent, agents: Agent[], session: NeedsYouDisco
     await hub.kill(session.name, { host: expected.host, createdAt: expected.createdAt });
     try { await api.agentRuntimeEvent(agent.id, "stop_observed", session.name); } catch { /* recorded best effort */ }
   };
-  /** Runs the confirmed action; `wake` is Wake up's own step, after the same checks. Resolves true when it was done. */
-  const run = async (action: SessionAction, wake?: (hub: NonNullable<ReturnType<typeof terminalHub>>, session: ExpectedSession) => Promise<string>) => {
+  /** Runs the confirmed action. */
+  const run = async (action: SessionAction) => {
     const confirmed = confirm?.identity;
     setConfirm(null); setMessage(null);
-    if (!confirmed || confirmed !== identity) { setMessage(sessionChanged(action)); return false; }
+    if (!confirmed || confirmed !== identity) { setMessage(SESSION_CHANGED); return; }
     setBusy(true);
     try {
-      if (action === "wake") {
-        const hub = terminalHub();
-        if (!hub || !expected || !wake) throw new Error("The native terminal broker is unavailable.");
-        recheck(hub, confirmed, "typed");
-        setMessage(await wake(hub, expected));
-        return true;
-      }
       if (action === "resume") {
         const problem = await destinationProblem(session?.host ?? null);
-        if (problem) { setMessage(problem); return false; }
+        if (problem) { setMessage(problem); return; }
       }
       await stop(confirmed);
       if (action === "resume") onResume(agent, expected?.host ?? null);
       else setMessage(`Session ${session?.name} stopped.`);
-      return true;
     } catch (failure) {
-      const reason = String((failure as Error).message || failure);
-      setMessage(action === "wake" ? `Could not wake ${agent.name}: ${reason}` : `Could not stop the session: ${reason}`);
-      return false;
+      setMessage(`Could not stop the session: ${String((failure as Error).message || failure)}`);
     } finally { setBusy(false); }
   };
   const ask = (action: SessionAction) => { if (identity) { setMessage(null); setConfirm({ action, identity }); } };
-  return { terminals, expected, target, identity, confirm, setConfirm, busy, message, setMessage, listedRunning, run, ask,
+  /** The session as the broker's latest list has it, still the card's and the agent's (the page's own check before a wake). */
+  const current = () => {
+    const hub = terminalHub(), now = latest.current;
+    return hub && expected && stopIdentity(now.agent, stopTarget(now.agent, now.agents, hub.state, expected), presence) === identity
+      ? hub : null;
+  };
+  return { terminals, expected, target, identity, confirm, setConfirm, busy, message, setMessage, listedRunning, run, ask, current,
     unnamed: target?.authority === "unnamed", started: target ? new Date(target.session.createdAt).toLocaleString() : "" };
 }
 
-type SessionAction = "stop" | "resume" | "wake";
+type SessionAction = "stop" | "resume";
 
 /**
  * A session still open whose agent left: Resume stops the stale session first (a launch into a running session would
@@ -345,7 +340,7 @@ function UnnamedWarning({ actions, agent, session, where }: { actions: ReturnTyp
     {" "}{agent.name}&apos;s session.</p>;
 }
 
-/** How long Wake up stays off after it typed its line: time for the agent to take the turn and call wait. */
+/** How long Wake up stays off after a line may have been typed: time for the agent to take the turn and call wait. */
 export const WAKE_PAUSE_MS = 30_000;
 
 /** Why an action on a stalled agent's session cannot run, or null when it can. */
@@ -358,11 +353,15 @@ function sessionBlocker(item: NeedsYouStalled, terminals: TerminalState, target:
   return null;
 }
 
+const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
 /**
  * An agent that is not listening: online, with mail queued and no wait in flight (docs/needs-you.md). Wake up types one
- * line and Return into its own session, so its CLI takes a turn and calls wait; Resume stops the session, then opens
- * Launch agent to resume it on the same conversation, host and account; Open terminal shows the session, to see what
- * it is doing first. Each acts on the exact session the card names, after a confirmation for Wake up and Resume.
+ * line and Return into its own session, so its CLI takes a turn and calls wait: one click, no question, since the
+ * broker types only while the CLI waits at its composer with no prompt on screen, and presses Return only once the
+ * composer holds exactly the line. Resume stops the session after a confirmation, then opens Launch agent on its host,
+ * which looks up its last conversation and account. Open terminal shows the session, to see what it is doing. Each acts
+ * on the exact session the card names.
  */
 function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStalled; agents: Agent[]; projects: Project[] } &
   Pick<Props, "onResume">) {
@@ -370,8 +369,9 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
   const actions = useSessionActions(agent, agents, item.session, stalledPresence, onResume);
   const { target, confirm, busy, ask, terminals } = actions;
   const [terminal, setTerminal] = useState<string | null>(null);
+  const [waking, setWaking] = useState(false);
   const [paused, setPaused] = useState(false);
-  // One line per click, and a pause after it: the agent needs a moment to take the turn and call wait.
+  // One line per click, and a pause after any that may have typed: the agent needs a moment to take the turn and call wait.
   useEffect(() => {
     if (!paused) return;
     const timer = window.setTimeout(() => setPaused(false), WAKE_PAUSE_MS);
@@ -381,16 +381,40 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
   const line = wakeUpLine(item.queued);
   const wakeBlocker = agent.role === "human" ? "Human is never woken" : sessionBlocker(item, terminals, target, "Wake up");
   const resumeBlocker = sessionBlocker(item, terminals, target, "Resume");
-  const openBlocker = !item.session ? sessionBlocker(item, terminals, target, "Open terminal")
-    : !terminals.native ? "Open terminal needs Hivemind.app"
-      : !actions.listedRunning ? `The broker does not list ${item.session.name}${where} running` : null;
+  // The Terminals sheet attaches by name: only when the broker lists one live session of that name, the card's exact one.
+  const namesakes = item.session ? terminals.sessions?.filter(entry => entry.name === item.session!.name && entry.alive).length ?? 0 : 0;
+  const openBlocker = namesakes > 1 ? `Another session named ${item.session!.name} is listed too: open it from Terminals instead`
+    : sessionBlocker(item, terminals, target, "Open terminal");
   const wake = async () => {
-    const done = await actions.run("wake", async (hub, session) => {
-      await hub.wake(session.name, { host: session.host, createdAt: session.createdAt }, { project: agent.project!, agent: agent.name }, line);
-      return `Typed the wake-up line into ${session.name}${where}. ${agent.name} should call wait in a moment; ` +
-        "if it does not, open its terminal.";
-    });
-    if (done) setPaused(true);
+    actions.setMessage(null);
+    const hub = actions.current();
+    const session = actions.expected;
+    if (!hub || !session || !agent.project) {
+      actions.setMessage(`The broker no longer lists ${item.session?.name ?? "the session"} as ${agent.name}'s: nothing was typed.`);
+      return;
+    }
+    setWaking(true);
+    try {
+      const outcome = await hub.wake(session.name, { host: session.host, createdAt: session.createdAt },
+        { project: agent.project, agent: agent.name }, line);
+      setPaused(true);
+      actions.setMessage(outcome === "sent"
+        ? `Typed the wake-up line into ${session.name}${where} and pressed Return. ${agent.name} should call wait in a moment; ` +
+          "if it does not, open its terminal."
+        : outcome === "not-sent"
+          ? `Typed the line into ${session.name}${where} but did not press Return: the composer did not show exactly the line, or ` +
+            "a prompt appeared. Open its terminal to check, then press Return there or clear the line."
+          : `${item.session?.host?.label ?? "Hivemind Server"} stopped answering while the line went: Hivemind cannot tell whether it ` +
+            "was typed or sent. Open its terminal to check.");
+    } catch (failure) {
+      const error = failure as TerminalRequestError;
+      if (error.code === "no-answer") {
+        setPaused(true);
+        actions.setMessage("No answer from Hivemind Server in time: Hivemind cannot tell whether the line was typed. " +
+          "Open its terminal to check before waking it again.");
+      } else if (error.code === "not-ready") actions.setMessage(`${capitalized(error.message)}.`);
+      else actions.setMessage(`Could not wake ${agent.name}: ${String(error.message || failure)}`);
+    } finally { setWaking(false); }
   };
   const mail = `${item.queued} message${item.queued === 1 ? "" : "s"}`;
   return <article className="needs-you-card" aria-label={`Not listening: ${agent.name}`}>
@@ -400,29 +424,22 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
     <p className="needs-you-needed">{mail} queued for {agent.name}, and no wait in flight.</p>
     <p className="needs-you-meta">{item.session ? `Session ${item.session.name}${where}` : "No terminal session known"}</p>
     <div className="needs-you-actions">
-      <button type="button" className="btn" disabled={busy || paused || Boolean(wakeBlocker)}
-        title={wakeBlocker ?? (paused ? `Sent. Give ${agent.name} a moment to call wait` : `Types a line asking ${agent.name} to call wait, then Return`)}
-        onClick={() => ask("wake")}>{paused ? "Woken" : "Wake up…"}</button>
-      <button type="button" className="btn" disabled={busy || Boolean(resumeBlocker)} title={resumeBlocker ?? undefined}
+      <button type="button" className="btn" disabled={busy || waking || paused || Boolean(wakeBlocker)}
+        title={wakeBlocker ?? (paused ? `Give ${agent.name} a moment to call wait` :
+          `Types “${line}” into ${agent.name}'s terminal and presses Return, only while it waits at its prompt`)}
+        onClick={() => void wake()}>{waking ? "Waking…" : paused ? "Woken" : "Wake up"}</button>
+      <button type="button" className="btn" disabled={busy || waking || Boolean(resumeBlocker)} title={resumeBlocker ?? undefined}
         onClick={() => ask("resume")}>Resume…</button>
       <button type="button" className="btn" disabled={Boolean(openBlocker)} title={openBlocker ?? undefined}
         onClick={() => setTerminal(item.session!.name)}>Open terminal</button>
     </div>
-    {confirm && target && item.session && <div className="needs-you-confirm" role="group"
-      aria-label={confirm.action === "wake" ? "Confirm wake up" : "Confirm resume"}>
+    {confirm && target && item.session && <div className="needs-you-confirm" role="group" aria-label="Confirm resume">
       <UnnamedWarning actions={actions} agent={agent} session={item.session.name} where={where} />
-      {confirm.action === "wake" ? <>
-        <p>Wake up types this line into {item.session.name}{where}, then presses Return:</p>
-        <blockquote className="needs-you-line">{line}</blockquote>
-        <p className="needs-you-warn">If {agent.name} is showing a question or a permission prompt, Return answers it: open its
-          terminal first if you are not sure. In the middle of a turn, its CLI takes the line as your next message; nothing
-          is interrupted.</p>
-      </> : <p>Resuming stops {item.session.name}{where} first, then opens Launch agent for {agent.name}{where}, on the same
-        conversation and account.</p>}
-      <button type="button" className="btn" onClick={() => actions.setConfirm(null)}>{confirm.action === "wake" ? "Cancel" : "Keep running"}</button>
-      <button type="button" className={confirm.action === "wake" ? "btn" : "btn btn-danger"} disabled={busy || confirm.identity !== actions.identity}
-        onClick={() => void (confirm.action === "wake" ? wake() : actions.run("resume"))}>
-        {confirm.action === "wake" ? "Type it" : "Stop and resume"}</button>
+      <p>Resuming stops {item.session.name}{where} first, then opens Launch agent for {agent.name}{where}, which looks up its last
+        conversation and the account that holds it: check them there before you launch.</p>
+      <button type="button" className="btn" onClick={() => actions.setConfirm(null)}>Keep running</button>
+      <button type="button" className="btn btn-danger" disabled={busy || confirm.identity !== actions.identity}
+        onClick={() => void actions.run("resume")}>Stop and resume</button>
     </div>}
     {actions.message && <p role="status" className="needs-you-meta">{actions.message}</p>}
     {terminal && <SessionsSheet agents={agents} projects={projects} project={agent.project ?? null} initialSession={terminal}

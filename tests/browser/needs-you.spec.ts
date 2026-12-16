@@ -97,8 +97,8 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   const stalled = page.getByRole("article", { name: "Not listening: Atlas" });
   await expect(stalled).toContainText("2 messages queued for Atlas, and no wait in flight.");
   await expect(stalled).toContainText("Session hm-alpha-atlas");
-  for (const name of ["Wake up…", "Resume…", "Open terminal"]) await expect(stalled.getByRole("button", { name })).toBeDisabled();
-  await expect(stalled.getByRole("button", { name: "Wake up…" })).toHaveAttribute("title", "Wake up needs Hivemind.app");
+  for (const name of ["Wake up", "Resume…", "Open terminal"]) await expect(stalled.getByRole("button", { name })).toBeDisabled();
+  await expect(stalled.getByRole("button", { name: "Wake up", exact: true })).toHaveAttribute("title", "Wake up needs Hivemind.app");
   await expectNoAxeViolations(page, "needs you");
 
   // The question is answered on its card; the stream's new revision reloads the view without it.

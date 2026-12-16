@@ -10,6 +10,8 @@ struct RemoteListing {
   var probe: RemoteHostProbe?
   var sessions: [BrokerSession]
   var listedAt: Date
+  /// The id of the newest list (listInBackground) that succeeded: `sessions` are as it found them.
+  var verifiedBy = 0
 }
 
 /// What one launch on a host came to.
@@ -76,7 +78,7 @@ extension TerminalBroker {
       await running?.task.value
       guard let self else { return }
       let before = self.remoteListings[host.id]?.sessions
-      await self.probe(host)
+      if case .success? = await self.probe(host)?.sessions { self.remoteListings[host.id]?.verifiedBy = id }
       if self.remoteProbes[host.id]?.id == id { self.remoteProbes[host.id] = nil }
       if self.remoteListings[host.id]?.sessions != before { self.refreshSoon() }
     }
@@ -167,17 +169,35 @@ extension TerminalBroker {
     return killed
   }
 
-  /// Needs you's Wake up on `host` (TmuxCommand.wake): tmux's status; nil when the host could not be asked.
-  func wakeOnHost(_ session: SessionName, text: String, host: BrokerRemoteHost) async -> TmuxResult? {
-    guard let remoteHosts = deps.remoteHosts, host.ready, let folder = host.runtimeFolder else { return nil }
+  /// The tmux `host`'s scripts run: its last probe's, probing it when none is known; nil when it cannot tell.
+  func tmuxOnHost(_ host: BrokerRemoteHost) async -> TmuxCommand? {
+    guard host.ready, let folder = host.runtimeFolder else { return nil }
     let scripts = RemoteHostScripts(runtimeFolder: folder, tmux: deps.remoteTmux)
     var found = remoteListings[host.id]?.probe
     if found?.tmux == nil { found = await probe(host) }
-    guard let probe = found, let tmux = scripts.tmuxCommand(probe) else { return nil }
-    let result = await remoteHosts.run(onHost: host.id, script: RemoteHostScripts.wake(session, text: text, tmux: tmux), stdin: Data(),
+    return found.flatMap(scripts.tmuxCommand)
+  }
+
+  /// One tmux call on `host` (`arguments` from a TmuxCommand of tmuxOnHost): its status, with what it printed as stdout
+  /// when it succeeded and as stderr when it failed; nil when the host could not be asked, so nothing is known of what
+  /// the call did.
+  func runOnHost(_ host: BrokerRemoteHost, _ arguments: [String], tmux: TmuxCommand) async -> TmuxResult? {
+    guard let remoteHosts = deps.remoteHosts, host.ready else { return nil }
+    let result = await remoteHosts.run(onHost: host.id, script: RemoteHostScripts.tmux(arguments, tmux: tmux), stdin: Data(),
                                        timeout: RemoteHostScripts.stepTimeout)
-    guard result.succeeded else { return nil }
-    return RemoteHostScripts.parseStatus(result.stdout)
+    guard result.succeeded, let ran = RemoteHostScripts.parseStatus(result.stdout) else { return nil }
+    return ran.succeeded ? TmuxResult(status: 0, stdout: ran.stderr) : ran
+  }
+
+  /// `host`'s sessions as a list made now, after any list already running, succeeded; nil when it failed (the host
+  /// could not be asked, or its tmux could not list). Needs you's exact actions (Stop, Resume, Wake up) act on such a
+  /// list only, never on the last one a failed list leaves in place.
+  func freshSessions(on host: BrokerRemoteHost) async -> [BrokerSession]? {
+    let task = listInBackground(host, again: true)
+    guard let id = remoteProbes[host.id]?.id else { return nil }
+    await task.value
+    guard let listing = remoteListings[host.id], listing.verifiedBy >= id else { return nil }
+    return listing.sessions
   }
 
   // MARK: Terminals

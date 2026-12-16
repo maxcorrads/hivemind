@@ -76,8 +76,9 @@ public enum BridgeMessage: Equatable, Sendable {
   case projectCloneCancel(id: String)
   /// Needs you's Retry of one remote host (docs/needs-you.md); answered with host-retried.
   case hostRetry(id: String?, host: String)
-  /// Needs you's Wake up of a stalled agent (docs/needs-you.md): `session` with `expect` (`host`, null for this Mac, and
-  /// `createdAt`), `project`, `agent` and `text`; the broker's `wake`, answered with terminal-woken.
+  /// Needs you's Wake up of a stalled agent (docs/needs-you.md#wake-up): `session` with `expect` (`host`, null for this
+  /// Mac, and `createdAt`), `project`, `agent`, `text`, `token` and `issuedAt`; the broker's `wake`, answered with
+  /// terminal-woken.
   case terminalWake(id: String?, session: SessionName, wake: BrokerWake)
 
   static let maxText = 4096
@@ -240,8 +241,9 @@ public enum BridgeMessage: Equatable, Sendable {
             let fields = object["expect"] as? [String: Any], Set(fields.keys) == ["host", "createdAt"],
             let createdAt = Self.timestamp(fields["createdAt"]), let host = Self.host(fields["host"]),
             let project = object["project"] as? String, let agent = object["agent"] as? String, let text = object["text"] as? String,
+            let token = object["token"] as? String, let issuedAt = Self.timestamp(object["issuedAt"]),
             let wake = try? BrokerWake(expect: BrokerSessionExpectation(host: host, createdAt: createdAt), project: project,
-                                       agent: agent, text: text) else { return nil }
+                                       agent: agent, text: text, token: token, issuedAt: issuedAt) else { return nil }
       self = .terminalWake(id: id, session: session, wake: wake)
     default:
       return nil
@@ -542,8 +544,8 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
   case cloneProgress(id: String, text: String)
   /// The answer to host-retry.
   case hostRetried(id: String?, host: String)
-  /// The answer to terminal-wake: the line and its Return were typed into the session.
-  case woken(id: String?, session: SessionName)
+  /// The answer to terminal-wake once its line was typed: whether its Return was pressed (WakeOutcome).
+  case woken(id: String?, session: SessionName, outcome: WakeOutcome)
   case error(id: String?, code: BrokerErrorCode, message: String, stream: BrokerStreamID?)
 
   public enum TmuxStatus: String, Sendable, Equatable {
@@ -603,7 +605,7 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
     case .accountPrepared(let preparation): self = .accountPrepared(id: id, preparation)
     case .conversations(let found): self = .conversationsFound(id: id, found)
     case .hostRetried(let host): self = .hostRetried(id: id, host: host)
-    case .woken(let session): self = .woken(id: id, session: session)
+    case .woken(let session, let outcome): self = .woken(id: id, session: session, outcome: outcome)
     case .error(let code, let message, let stream): self = .error(id: id, code: code, message: message, stream: stream)
     }
   }
@@ -694,9 +696,10 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
     case .hostRetried(let id, let host):
       put("id", id)
       detail["host"] = host
-    case .woken(let id, let session):
+    case .woken(let id, let session, let outcome):
       put("id", id)
       detail["session"] = session.rawValue
+      detail["outcome"] = outcome.rawValue
     case .error(let id, let code, let message, let stream):
       put("id", id)
       detail["code"] = code.rawValue

@@ -95,9 +95,14 @@ export class AgentActivityService {
     this.refresh(id, at);
   }
 
-  /** Called with the already-computed inbox estimate after a committed queue change. */
-  queueChanged(id: string, queued: number, at = Date.now()): void {
-    this.refresh(id, at, queued);
+  /**
+   * Called with the already-computed inbox estimate after a committed queue change. An estimate that did not reach the
+   * end of the inbox (`exact` false: it read one window) is a lower bound: it never lowers the count the projection
+   * holds, so mail behind others' chatter does not vanish until the sweep counts past that window again.
+   */
+  queueChanged(id: string, queued: number, at = Date.now(), exact = true): void {
+    const held = this.observations.get(id)?.queued ?? 0;
+    this.refresh(id, at, exact ? queued : Math.max(queued, held));
   }
 
   private classify(agent: Agent, entry: Observation, at: number): Pick<AgentActivity, "state" | "hint"> {
@@ -122,16 +127,18 @@ export class AgentActivityService {
   /**
    * Whether `agent` is not listening (Needs you, docs/needs-you.md): online, its mail queued and no wait in flight, so
    * its activity is `stalled` with the queued-mail hint (a launched worker that never joined is not this). Gives since
-   * when this server has seen it so, and the queued count; null otherwise. It reads the projection as of `at` without
-   * moving it, so the next refresh still publishes the change.
+   * when this server has seen it so, the queued count, and `quietSince`: the last time this server saw it do anything,
+   * or its mail start waiting, whichever came later (a session made after that never answered for it). Null otherwise.
+   * It reads the projection as of `at` without moving it, so the next refresh still publishes the change.
    */
-  stall(agent: Agent, at = Date.now()): { since: number; queued: number } | null {
+  stall(agent: Agent, at = Date.now()): { since: number; queued: number; quietSince: number } | null {
     const entry = this.observations.get(agent.id);
     if (!entry || agent.pending || entry.queued <= 0) return null;
     const next = this.classify(agent, entry, at);
     if (next.state !== "stalled" || next.hint !== ACTIVITY_STALL_HINT) return null;
     const current = entry.current;
-    return { since: current?.state === next.state && current.hint === next.hint ? current.since : at, queued: entry.queued };
+    return { since: current?.state === next.state && current.hint === next.hint ? current.since : at, queued: entry.queued,
+      quietSince: Math.max(entry.lastProgressAt ?? -Infinity, entry.queueSince ?? -Infinity) };
   }
 
   /** Current projection. `queued` may come from a snapshot to avoid rescanning the inbox. */

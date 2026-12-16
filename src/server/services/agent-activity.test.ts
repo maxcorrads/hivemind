@@ -196,12 +196,13 @@ test("stall (Needs you) reads a queued-mail stall and its start without moving t
   const at = START + ACTIVITY_STALL_MS;
   f.heartbeat(at);
   // Read before the sweep: the stall starts now, and the sweep still publishes the change.
-  assert.deepEqual(f.activity.stall(f.agent, at), { since: at, queued: 2 });
+  assert.deepEqual(f.activity.stall(f.agent, at), { since: at, queued: 2, quietSince: START },
+    "quiet since its mail started waiting, the last this server saw of it");
   const published = f.published.length;
   f.activity.sweep(at);
   assert.equal(f.published.length, published + 1, "the stall is still the sweep's to publish");
   f.heartbeat(at + 60_000);
-  assert.deepEqual(f.activity.stall(f.agent, at + 60_000), { since: at, queued: 2 }, "the same stall keeps its start");
+  assert.deepEqual(f.activity.stall(f.agent, at + 60_000), { since: at, queued: 2, quietSince: START }, "the same stall keeps its start");
   // A wait in flight, an empty queue, or a launched worker that never joined is no stall of this kind.
   const token = f.activity.waitStarted(f.agent.id, "session-1", at + 60_001);
   assert.equal(f.activity.stall(f.agent, at + 60_001), null);
@@ -213,4 +214,16 @@ test("stall (Needs you) reads a queued-mail stall and its start without moving t
   f.launch({ state: "launched", since: START });
   assert.equal(f.activity.forAgent(pending, 0, at).state, "stalled");
   assert.equal(f.activity.stall(pending, at), null);
+});
+
+test("an estimate that did not reach the end of the inbox never lowers the queued count the projection holds", () => {
+  const f = fixture();
+  f.queue(3, START);
+  // A first window of others' chatter says "at least 0": the 3 queued stay, and so does when they started waiting.
+  f.activity.queueChanged(f.agent.id, 0, START + 1, false);
+  f.heartbeat(START + ACTIVITY_STALL_MS);
+  assert.deepEqual(f.activity.stall(f.agent, START + ACTIVITY_STALL_MS), { since: START + ACTIVITY_STALL_MS, queued: 3, quietSince: START });
+  // An exact count is the count.
+  f.activity.queueChanged(f.agent.id, 0, START + ACTIVITY_STALL_MS + 1, true);
+  assert.equal(f.activity.stall(f.agent, START + ACTIVITY_STALL_MS + 1), null);
 });

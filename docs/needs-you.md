@@ -29,7 +29,7 @@ Then **what waits for you**, oldest first:
 | --- | --- | --- |
 | **Blocked** | A worker blocked its task (`task_event` with `block`). The card says what the worker needs, in its words. | **Open thread**, **Message brain** (opens the brain's DM with a link to the task in the draft; nothing is sent). |
 | **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**. | Answer it on the card, or **Open conversation**. Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way. |
-| **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it. Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up…** types one line into the agent's own session, then Return, asking it to call `wait`. **Resume…** stops that session, then opens Launch agent to resume the agent on the same conversation, host and account. **Open terminal** shows the session, to see what the agent is doing first. |
+| **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it. Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open terminal** shows the session, to see what the agent is doing. |
 | **Disconnected** | The terminal broker lists a session whose agent has not been seen by Hivemind for longer than the threshold (6 hours unless you choose another). The CLI may have exited and left its shell, or hung. | **Resume…** stops the stale session, then opens Launch agent to resume the same agent on the host the session ran on. **Stop…** only ends the session. **Open agent** opens the agent panel. |
 
 Hosts have a group of their own, since they belong to no project:
@@ -42,7 +42,8 @@ Resume, Stop, Wake up, Open terminal and Retry need Hivemind.app; in a browser t
 Wake up, Open terminal and a stalled agent's Resume disabled, and no Retry.
 
 - **Stop and Resume** go through the terminal broker, and only for the exact session the card names: its host, name
-  and the time tmux created it. The broker must list that session as the agent's, as the agent panel's **Stop
+  and the time tmux created it. On a host, the broker lists the host afresh first, and stops nothing when that list
+  fails: the last list it has proves nothing about which session holds the name now. The broker must list that session as the agent's, as the agent panel's **Stop
   session…** asks. A session launched from Launch agent as a new agent has no agent name in the broker's record; when
   the agent reported it on join, the confirmation says Hivemind cannot vouch that it is the agent's and shows when it
   started, and you decide. A confirmation lasts only while the session, its record and the agent's presence stay as
@@ -53,32 +54,36 @@ Wake up, Open terminal and a stalled agent's Resume disabled, and no Retry.
   you to choose where to resume.
 - **Retry** goes to Hivemind Server through the terminal broker's authenticated connection, never through a URL another
   app could open. The only Hivemind Server URL the card uses, `hivemind-server://hosts-log`, just opens the log.
-- **Wake up** acts on the exact session the card names, as Stop does: the broker must list it as the agent's (its
-  record of the agent's name, or a session launched as a new agent that the agent reported, which the confirmation
-  says Hivemind cannot vouch for). Human is never woken. The confirmation shows the line, word for word:
+- **Wake up** is one click. It acts on the exact session the card names, as Stop does: the broker must list it as the
+  agent's (its record of the agent's name, or a session launched as a new agent that the agent reported). Human is
+  never woken. The line, word for word (it names the count and nothing else):
 
   > Hivemind: you have 2 queued messages and no wait in flight. Call the Hivemind wait tool now to read them, then keep
   > waiting for mail.
 
-  Confirmed, the page checks the session again on the broker's latest list, and the broker lists it again on its host
-  (or this Mac) and types nothing unless it is still that session (the same creation time), its pane still runs, and
-  its launch recorded the agent's project and its name or no agent. It types the line through tmux `send-keys` as
-  literal keys, waits half a second, and presses Return: a CLI takes keys that arrive in one burst for a paste, and
-  would take a Return inside it for a new line. The line is printable ASCII only, so it carries no control key, escape
-  sequence or newline, and nothing is sent to interrupt the agent (no Escape, no Ctrl-C). Wake up then pauses for 30
-  seconds, so one click types one line; a refusal does not pause it.
-- **What the agent's CLI does with it** is what it does when you type the line in its terminal and press Return. At its
-  prompt (the usual case: its `wait` ended and its turn with it), it starts a turn, and the agent calls `wait`. In the
-  middle of a turn, the CLI handles the line as anything typed then: Codex and Claude Code keep it as your next message,
-  or add it to the running turn, depending on their version. Wake up sends no key that interrupts a turn. A question or
-  permission prompt on screen takes the keys as its answer, and Return picks the highlighted choice: that is why Wake
-  up asks first, and why **Open terminal** is next to it.
-- **Open terminal** opens the Terminals sheet on the agent's session, as the agent panel's Open terminal does. It needs
-  the broker to list that session running.
+  See [Wake up](#wake-up) for how the broker decides to type it, press Return, or neither.
+- **Which session.** The card names the session the stalled CLI runs in: the agent's, matched as for a disconnected
+  agent (below), but only one created before the agent last did anything that Hivemind saw (or before its mail started
+  waiting), with no allowance for a host's clock. A session made since, even under the same name (a relaunch whose CLI
+  never joined), is not it: it never answered for the agent, and becomes its session only once the agent acts from it,
+  which ends the stall. A stall stays bound to the session it first named: if another matches later, the card names
+  none, and Wake up, Resume and Open terminal are off. After a server restart Hivemind has seen nothing of the agent
+  yet, so the bound is when it first saw its mail waiting.
+- **Which mail.** For the stall, an agent's queued mail is counted on the server's 15-second sweep past the first
+  window of 256 messages the inbox estimate reads (up to 8192), so mail behind others' chatter still makes a stall;
+  between sweeps, a window that does not reach the end only bounds the count from below and never lowers it.
+- **Open terminal** opens the Terminals sheet on the agent's session, as the agent panel's Open terminal does. The sheet
+  opens a session by its name, so the button is on only while the broker lists exactly one live session of that name,
+  the card's (the same host and creation time); a session made again under the name, or one of the same name on
+  another host, turns it off.
 - **Resume** of an agent that is not listening needs its session to be stopped first, since the agent still runs
   there: it is the Disconnected card's Resume (the same confirmation and checks), and needs the broker to list the
   session as the agent's. Without a session Hivemind knows of (an agent started outside Hivemind's terminals), the card
   only shows what waits: Wake up, Resume and Open terminal say why they are off.
+- **Launch agent after a Resume** (from either card) starts on the host the session ran on, and looks up the agent's
+  last conversation and the account whose folder holds it at once, as its **Find last conversations** does; its card
+  then says whether that account reaches the conversation there before anything launches. Check them before you
+  launch: the newest conversation found is the one it resumes.
 
 An item leaves the view as soon as it is resolved: the task is accepted again or revised, the set is answered or
 closed, an agent that was not listening has a `wait` in flight again, its mail is read or withdrawn, or it goes
@@ -94,6 +99,71 @@ At the end of the view:
 - **List an open session once its agent has been disconnected for** 1, 2, 3, 6 (the default), 12, 24 or 48 hours.
 
 Each is stored in the hive and applies at once.
+
+### Wake up
+
+Wake up types into a terminal where a CLI runs, so the broker (in Hivemind Server.app) does it only when that CLI waits
+at its input and nothing on screen would take the keys as an answer: a question, a menu, an approval or permission
+prompt would take them, and Return would pick its highlighted choice. Step by step, on this Mac or over the host's
+connection:
+
+1. **The exact session, listed afresh.** The broker lists the session's host (or this Mac) now, and goes on only when
+   that list succeeded and still has the session the card names: the same name and creation time, its pane running,
+   its launch recorded for the agent's project and its name (or no agent). A host whose list fails, even one listed
+   before, gets nothing typed: a list it could not make proves nothing about which session holds the name now. Stop
+   and Resume on a host ask the same.
+2. **The pane, by id.** The broker reads the active pane of the session's window once, by name, then acts only on that
+   pane's id (`%N`). Every later read checks that the pane is still that session's (the session's name and creation
+   time), and every write (the line, then Return) runs inside one tmux call only while that holds (`if-shell -F` on the
+   pane's id, session name and creation time): a pane switched meanwhile, or a session made again under the name, gets
+   nothing.
+3. **Ready for the line?** The broker reads the pane's screen (`capture-pane`) and its state, and types nothing when:
+   - only a shell runs in the pane (the CLI exited and the session's shell is what is left: `zsh`, `bash` and the
+     like): resume it instead;
+   - the pane is scrolled back (tmux copy mode), where keys would scroll, not reach the CLI;
+   - a turn is running (`esc to interrupt` near the bottom);
+   - a prompt or an overlay is near the bottom (see the patterns below);
+   - it does not recognize Codex's composer with its footer, or Claude Code's input box. When unsure, it refuses.
+
+   The card then says why, in fixed words ("Atlas is showing a prompt in its terminal: open it to answer"), and **Open
+   terminal** is next to it. Nothing is typed, and Wake up can be clicked again.
+4. **The line, held in a tmux buffer** and pasted into the pane (no word of it is ever read as a command or a format;
+   it is printable ASCII, so it holds no control key, escape sequence or newline, and nothing that interrupts a turn).
+5. **Half a second, then the screen again.** Return goes only when the composer now holds exactly the line (compared
+   by its letters and digits, so the CLI's wrapping and borders do not matter; a draft of yours before it, or a paste
+   the CLI folded into a placeholder, is not exactly the line) and still no prompt or turn shows. Otherwise the line
+   stays typed and unsent, and the card says so: open the terminal, and press Return there or clear the line.
+
+The answer is one of: **sent** (Return pressed); **typed but not sent**; refused before anything was typed (with the
+reason); or **unknown**, when a host stopped answering while the line or its Return went, or no answer reached the page
+in 75 seconds. Unknown is said as such: open the terminal to check. After a line may have been typed (sent, unsent or
+unknown), Wake up pauses for 30 seconds.
+
+Each click is one request, with a token of its own and the time it was sent: the broker types nothing for a token it
+has seen (for 10 minutes), nothing while another wake of the same session is under way, and nothing once the request
+is more than 10 seconds old when the line would go (a request held up behind others, or by a slow host, is refused
+rather than typed after you stopped waiting for it). The log names the session and the outcome, never the line.
+
+**The patterns** are the ones Codex and Claude Code draw today, read from the bottom 24 lines of the screen:
+
+- *Codex's composer*: a line starting with `›` (older versions `▌`) with Codex's footer a few lines below
+  (`context left`, `? for shortcuts`, `⏎ send`, `newline`).
+- *Claude Code's input box*: a line starting with `>` between two rules or box edges (or with its footer below:
+  `? for shortcuts`, or its mode line, such as `accept edits on`, `plan mode on`, `bypass permissions on`).
+- *A prompt*, from the composer's box down (or anywhere at the bottom when there is no composer): `do you want`,
+  `would you like`, `do you trust`, `allow command`, `don't ask again`, `what to do differently`, `press enter`,
+  `enter to confirm`/`select`/`submit`/`continue`, `esc to cancel`/`exit`/`go back`/`close`/`dismiss`, `to navigate`,
+  `to select`, `(y/n)`, `[y/n]`, `(yes/no)`, `update available`, `update now`, `select model`; any numbered option
+  there (`2. Yes, and…`); and a pointer before a number (`❯ 1.`, `› 1.`, `▶ 1)`) anywhere at the bottom. The agent's
+  own words above the composer may ask anything: they are not read.
+
+**What remains.** The read before Return and Return itself are two tmux calls: a prompt that appears in between (tens of
+milliseconds on this Mac, an SSH round trip on a host) takes the Return. A CLI version that draws its composer or its
+prompts otherwise is read as unknown (nothing typed) or, for a prompt worded like none of the patterns, could be taken
+for a ready composer only if it also shows a composer with its footer; the patterns are checked against the screens
+these CLIs draw today, not against every version. A turn's question asked in the agent's own words, above an idle
+composer, is not a prompt: the line then answers the conversation, as if you had typed it. The checks bind the session
+and its pane; they cannot tell what a TUI does with keys beyond what its screen shows.
 
 ## Notifications
 
@@ -214,23 +284,27 @@ See [Storage, backup and restore](storage-and-backup.md).
 ## Verification
 
 - `src/server/needs-you.test.ts`: blocked tasks with their reason and a stable id per block, question sets and their
-  count beyond the inline limit, agents not listening (the threshold and its settings, the queued count, the session,
-  the notice, a new item per stall, and leaving when listening again, read, offline, archived or removed; never Human,
-  a reserved worker or an agent with no mail), running work and the newest checkpoint (its own worker, stale after a
+  count beyond the inline limit, agents not listening (the threshold and its settings, the queued count and the
+  revision it moves, the session and a replacement made under its name, a host's clock, the notice, a new item per
+  stall, mail behind a full window of chatter through an hour of heartbeats and a snapshot, and leaving when listening
+  again, read, offline, archived or removed; never Human, a reserved worker or an agent with no mail), running work and the newest checkpoint (its own worker, stale after a
   reassignment),
   disconnected sessions (threshold, reported list, host labels, the fallback match, removed agents, contradicted and
   ambiguous labels, a name on two hosts, a row left online by a server that slept, the presence sweep), host problems
   and their grace period, notices (every open set, the active ids, the known catalogs) and their order and bound, the
   revision and its events (also on a change of what is shown alone), the HTTP routes, the launcher endpoints and their
   long poll, and the running server's recomputation.
-- `src/server/services/agent-activity.test.ts`: the stall Needs you reads, without moving the projection.
+- `src/server/services/agent-activity.test.ts`: the stall Needs you reads, and since when the agent was quiet, without
+  moving the projection.
+- `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
 - `src/server/migrations/runner.test.ts`: migration 57 keeps a saved disconnected threshold and leaves the stalled one
   unset.
 - `web/needs-you.test.tsx`: the mounted app on a real hive in Hivemind.app: the sidebar count, every card and its action
   (Retry of one host, Show Hosts Log, an inline answer, Open thread, Stop and Resume of the exact session through the
   broker, a confirmation that goes stale, the broker's refusal, a session launched as a new agent, Resume on the
-  session's host; Wake up of a stalled agent with its confirmation, line, refusal and pause, its Resume and Open
-  terminal, and why each is off without a session), both thresholds, an empty hive with a host problem, an event during
+  session's host; a stalled agent's one-click Wake up with its line, token and time, a prompt's refusal, the broker's
+  refusal, sent and typed-but-not-sent, the pause, a replaced or ambiguous session, its Resume with the conversation
+  looked up in Launch agent, Open terminal, and why each is off without a session), both thresholds, an empty hive with a host problem, an event during
   a snapshot fetch, and live updates.
 - `tests/browser/needs-you.spec.ts`: the view in a browser (a stalled agent's actions off there), its live count, both
   thresholds, a hive with no project, and accessibility checks.
@@ -239,7 +313,10 @@ See [Storage, backup and restore](storage-and-backup.md).
   list, a restarted server), the notification poster (a withdrawal during the permission prompt or while adding),
   malformed notices, the URLs, the host problems' fixed words, a stall notified once per stall and withdrawn;
   `NeedsYouBrokerTests.swift`: the exact kill, the host retry and Wake up on the wire, through the bridge (its trust
-  gate and throttle) and in the broker (only the exact, running session of that agent and project; the line, the pause
-  and Return in one tmux call; the log without the line); `TmuxTests.swift`: Wake up's tmux arguments;
-  `HostsServiceTests.swift`: host problems and a host's retry; `RemoteHostLaunchTests.swift`: the broker's list
-  reports, and Wake up of a host's session there.
+  gate and throttle) and in the broker (only the exact, running session of that agent and project, then only its
+  pane; a prompt, a turn, a shell left behind, copy mode and an unknown screen refused; Return only when the composer
+  holds exactly the line; a pane switch or a session made again between steps; a repeated or late request; the log
+  without the line), and `WakeScreenTests` (Codex's and Claude Code's composers, prompts, menus and turns as they draw
+  them, and the composer's text); `TmuxTests.swift`: Wake up's tmux arguments; `HostsServiceTests.swift`: host problems
+  and a host's retry; `RemoteHostLaunchTests.swift`: the broker's list reports, Wake up of a host's session there, and
+  a host that cannot be listed now refusing a wake and an exact stop.

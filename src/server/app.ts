@@ -114,7 +114,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const human = hive.identity.getAgent("human");
     const channels = hive.channels.listChannels(human);
     const queue = hive.delivery.queueSnapshot();
-    const agents = hive.identity.listAgents().map(agent => ({ ...agent, activity: hive.activity.forAgent(agent, queue.queued[agent.id] ?? 0) }));
+    // The activity keeps its own queue count (past the first scan window); the snapshot's estimate would cut it short.
+    const agents = hive.identity.listAgents().map(agent => ({ ...agent, activity: hive.activity.forAgent(agent) }));
     return c.json({ you: human, projects: hive.projects.listProjects(), agents, channels,
       agentTraffic: hive.traffic.snapshot(agents.map(item => item.id)),
       archivedChannelIds: hive.archives.archivedChannelIds(channels), autoArchiveTaskChannels: hive.archives.autoArchiveTaskChannels(),

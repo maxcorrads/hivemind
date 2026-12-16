@@ -8,7 +8,7 @@ import { ACTIVITY_STALL_MS } from "../shared/agent-activity.ts";
 import { currentNeedsYou, DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT,
   NEEDS_YOU_QUESTION_LIMIT, noticeText, type NeedsYouStalled, type NeedsYouSummary, type NeedsYouView } from "../shared/needs-you.ts";
 import type { TaskSnapshot } from "../shared/tasks.ts";
-import { HiveError, type Agent } from "../shared/types.ts";
+import { HiveError, WAIT_SCAN_MAX, type Agent } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
 import { launcherSignature } from "./launcher-channel.ts";
@@ -498,14 +498,17 @@ test("an agent not listening past the threshold is listed with its queued mail, 
   f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: "Somebody", createdAt: 5 }] });
   assert.equal(f.stalled(at + DEFAULT_STALLED_AFTER_MS + 2)[0]!.session, null, "a session the broker records for another agent is not its");
 
-  // More mail raises the count of the same item, and moves the revision.
-  const before = f.hive.needsYou.refresh(at + DEFAULT_STALLED_AFTER_MS + 2);
+  // More mail raises the count of the same item, and that alone moves the revision (no heartbeat meanwhile).
+  const quiet = at + DEFAULT_STALLED_AFTER_MS + 2;
+  const before = f.hive.needsYou.refresh(quiet);
+  assert.equal(f.hive.needsYou.refresh(quiet).revision, before.revision, "nothing changed yet");
   f.mail("And the rollback plan?");
-  const [more2] = f.stalled(at + DEFAULT_STALLED_AFTER_MS + 3);
-  assert.deepEqual([more2!.id, more2!.queued], [item!.id, 2]);
-  assert.notEqual(f.hive.needsYou.refresh(at + DEFAULT_STALLED_AFTER_MS + 3).revision, before.revision);
+  const [more2] = f.view(quiet).projects.flatMap(group => group.items).filter(entry => entry.kind === "stalled");
+  assert.deepEqual(more2 && [more2.id, more2.kind === "stalled" && more2.queued], [item!.id, 2]);
+  assert.notEqual(f.hive.needsYou.refresh(quiet).revision, before.revision, "the count is part of what the view shows");
 
   // The notice says who and how much waits, in fixed words.
+  f.sweep(at + DEFAULT_STALLED_AFTER_MS + 3);
   const notice = f.hive.needsYou.notices(at + DEFAULT_STALLED_AFTER_MS + 3).notices.find(entry => entry.id === item!.id);
   assert.deepEqual(notice && [notice.title, notice.body], [`${f.workerA.name} is not listening · Alpha`,
     "2 messages wait for it, and it is not waiting for mail. Wake it up or resume it in Needs you."]);
@@ -582,4 +585,57 @@ test("Human, a reserved worker that never joined and an agent with no mail are n
   // A pending (reserved, unjoined) agent's stall is the launch's, not Needs you's.
   updateRows(f.hive, "agents", { pending_until: later + HOUR }, { id: f.workerA.id });
   assert.equal(f.hive.activity.stall(f.hive.identity.getAgent(f.workerA.id), later), null);
+});
+
+test("a stall names only the session the agent ran in before it stopped: a session made since, even under its name, is not it", t => {
+  const f = stalledWorker(t), at = f.stalledAt + DEFAULT_STALLED_AFTER_MS;
+  // The agent's session, created long before it went quiet: named, and the stall is bound to it.
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 5 }] });
+  const [first] = f.stalled(at);
+  assert.equal(first!.session?.createdAt, 5);
+  // The session is made again under its name after the agent went quiet (a relaunch whose CLI never joined): not its
+  // session, here as on this Mac, where no clock can differ.
+  const quiet = f.stalledAt - ACTIVITY_STALL_MS;
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: quiet + 1_000 }] });
+  const [replaced] = f.stalled(at + 1);
+  assert.deepEqual([replaced!.id, replaced!.session], [first!.id, null], "the same stall, with no session to act on");
+  // Even one created before the agent went quiet is not the stall's, once it named another: the card names none.
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 7 }] });
+  assert.equal(f.stalled(at + 2)[0]!.session, null);
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 5 }] });
+  assert.equal(f.stalled(at + 3)[0]!.session?.createdAt, 5, "its own session, back in the list, is named again");
+});
+
+test("a remote host's session gets no allowance for the host's clock when a stall names it: a doubt names no session", t => {
+  const other = stalledWorker(t);
+  other.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: true }] });
+  const otherQuiet = other.stalledAt - ACTIVITY_STALL_MS;
+  other.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", host: HOST, project: "alpha", agent: other.workerA.name,
+    createdAt: otherQuiet + 60_000 }] });
+  assert.equal(other.stalled(other.stalledAt + DEFAULT_STALLED_AFTER_MS)[0]!.session, null);
+});
+
+test("mail behind a full scan window of others' chatter still makes a stall, and a snapshot does not reset it", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = fixture(t);
+  // 256 messages the worker is not addressed by (Human and its brain talking in a channel of their own), then a DM.
+  const room = f.hive.channels.createChannel(f.brainA, { name: "planning", type: "private", memberNames: [] });
+  for (let i = 0; i < WAIT_SCAN_MAX; i++) f.hive.messages.postMessage(f.brainA, { channel: room.id, body: `Note ${i}` });
+  const dm = f.hive.channels.openDm(f.human, f.workerA.name);
+  f.hive.messages.postMessage(f.human, { channel: dm.id, body: "Where are you with the migration?" });
+  const estimate = f.hive.delivery.queueSnapshot().queued[f.workerA.id];
+  assert.equal(estimate, 0, "the first window holds only the others' chatter");
+  // An hour of heartbeats with no wait: stalled, and listed.
+  const start = Date.now(), app = createApp(f.hive);
+  for (let at = start; at <= start + HOUR; at += 150_000) {
+    t.mock.timers.setTime(at);
+    updateRows(f.hive, "agents", { last_seen_at: at }, { id: f.workerA.id });
+    f.hive.activity.sweep(at);
+    // The UI's snapshot estimates one window only (0 here); it must not cut the activity's count short.
+    if (at === start + 30 * 60_000) assert.equal((await app.request("/api/ui/snapshot")).status, 200);
+  }
+  const stalled = f.view(start + HOUR).projects.flatMap(group => group.items).filter(item => item.kind === "stalled");
+  assert.deepEqual(stalled.map(item => [item.agent.id, item.kind === "stalled" && item.queued]), [[f.workerA.id, 1]]);
+  assert.ok(stalled[0]!.since < start + 30 * 60_000, "stalled since before the snapshot, not again after it");
+  assert.equal(f.hive.activity.forAgent(f.hive.identity.getAgent(f.workerA.id), undefined, start + HOUR).state, "stalled");
 });

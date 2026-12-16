@@ -11,8 +11,10 @@ private let thread = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 private let runtimeFolder = "Library/Application Support/Hivemind/remote/9.9.9"
 
 /// A tmux in the fake host's files: its sessions in `~/.fake-tmux/sessions` (list-sessions' lines), the script each
-/// new session would run in `~/.fake-tmux/script-<name>`, the keys sent to one in `~/.fake-tmux/keys-<name>`, and every
-/// call in `~/.fake-tmux/calls`. Its attach-session prints the session and TERM, then echoes one line typed into it.
+/// new session would run in `~/.fake-tmux/script-<name>`, and every call in `~/.fake-tmux/calls`. Its attach-session
+/// prints the session and TERM, then echoes one line typed into it. For Wake up, every session's pane is "%1" (the
+/// first one listed); its screen is `~/.fake-tmux/screen` when there is one, else Codex's composer holding what was
+/// pasted into it (`~/.fake-tmux/typed-<name>`); each Return is a line of `~/.fake-tmux/returns-<name>`.
 private let fakeTmuxScript = #"""
   #!/bin/sh
   state="$HOME/.fake-tmux"
@@ -37,10 +39,40 @@ private let fakeTmuxScript = #"""
       printf 'attached %s TERM=%s\n' "$name" "$TERM"
       IFS= read -r line && printf 'typed %s\n' "$line"
       exit 0 ;;
-    send-keys)
-      name=$(target "$@"); name=${name%:}
-      grep -q "^$name|" "$state/sessions" 2>/dev/null || { echo "can't find session: $name" >&2; exit 1; }
-      printf '%s\n' "$*" >> "$state/keys-$name"
+    display-message)
+      t=$(target "$@")
+      case $t in
+        %*) line=$(head -n 1 "$state/sessions" 2>/dev/null) ;;
+        *) n=${t%:}; line=$(grep "^$n|" "$state/sessions" 2>/dev/null) ;;
+      esac
+      [ -n "$line" ] || { echo "|||||"; exit 0; }
+      name=${line%%|*}; rest=${line#*|}; created=${rest%%|*}
+      printf '%%1|%s|%s|0|0|codex\n' "$name" "$created"
+      case " $* " in
+        *" capture-pane "*)
+          if [ -f "$state/screen" ]; then cat "$state/screen"; else
+            typed=$(cat "$state/typed-$name" 2>/dev/null)
+            printf '› %s\n\n  100%% context left · ? for shortcuts\n' "${typed:-Ask Codex to do anything}"
+          fi ;;
+      esac
+      exit 0 ;;
+    set-buffer|if-shell)
+      text= cond=
+      [ "$command" = if-shell ] && cond=$4
+      while [ "$command" = set-buffer ] && [ $# -gt 0 ]; do
+        case $1 in
+          --) text=$2; shift 2 ;;
+          if-shell) cond=$5; break ;;
+          *) shift ;;
+        esac
+      done
+      name=$(printf '%s' "$cond" | sed -n 's/.*session_name},\([^}]*\)}.*/\1/p')
+      created=$(printf '%s' "$cond" | sed -n 's/.*session_created},\([0-9]*\)}.*/\1/p')
+      grep -q "^$name|$created|" "$state/sessions" 2>/dev/null || { echo hivemind-wake-changed; exit 0; }
+      if [ "$command" = set-buffer ]; then printf '%s' "$text" >> "$state/typed-$name"; echo hivemind-wake-typed
+      else echo enter >> "$state/returns-$name"; echo hivemind-wake-entered; fi
+      exit 0 ;;
+    delete-buffer)
       exit 0 ;;
     kill-session)
       name=$(target "$@")
@@ -85,9 +117,12 @@ final class ShellHosts: BrokerRemoteHosts {
 
   var brokerHosts: [BrokerRemoteHost] { hosts }
 
+  /// What ssh says when it fails from now on (it cannot reach the host); nil while it works.
+  var failing: String?
+
   func run(onHost id: String, script: String, stdin: Data, timeout: TimeInterval) async -> SSHResult {
     scripts.append(script)
-    return await SSHProcessRunner().run(ssh.transport().commandSpec(fakeHost, command: RemoteRuntime.remote(script)),
+    return await SSHProcessRunner().run(ssh.transport(fail: failing).commandSpec(fakeHost, command: RemoteRuntime.remote(script)),
                                         stdin: stdin, timeout: timeout)
   }
 
@@ -632,24 +667,57 @@ struct RemoteHostLaunchTests {
     #expect(transport.take().first.map { errorCode($0.event) } == .noSuchSession)
   }
 
-  @Test func aWakeOfAHostSessionListsItThereAgainThenTypesItsLineAndReturnThere() async throws {
+  @Test func aWakeOfAHostSessionListsItThereAgainThenTypesItsLineAndReturnIntoItsPaneThere() async throws {
     let r = try RemoteFixture()
     defer { r.remove() }
     try r.seed(["hm-acme-atlas|1700000000|0|0|acme|Atlas"])
     await r.h.start()
     let (transport, connection) = await r.h.client()
-    let wake = try BrokerWake(expect: BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_700_000_000_000), project: "acme",
-                              agent: "Atlas", text: "Hivemind: wake up; read your mail")
-    await r.h.send(connection, .wake(session: atlas, wake), id: "w")
-    #expect(transport.take().first == BrokerEventFrame(id: "w", .woken(session: atlas)))
-    #expect(r.read(r.state + "/keys-hm-acme-atlas")
-      == "-t =hm-acme-atlas: -l -- Hivemind: wake up; read your mail ; run-shell sleep 0.5 ; send-keys -t =hm-acme-atlas: Enter\n")
-    #expect(r.h.tmux.calls("send-keys").isEmpty, "never on this Mac")
+    let wake = { (token: String) in
+      try BrokerWake(expect: BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_700_000_000_000), project: "acme", agent: "Atlas",
+                     text: "Hivemind: wake up; read your mail", token: token, issuedAt: 1_000_000_000)
+    }
+    await r.h.send(connection, .wake(session: atlas, try wake("wake-0000001")), id: "w")
+    #expect(transport.take().first == BrokerEventFrame(id: "w", .woken(session: atlas, outcome: .sent)))
+    #expect(r.read(r.state + "/typed-hm-acme-atlas") == "Hivemind: wake up; read your mail")
+    #expect(r.read(r.state + "/returns-hm-acme-atlas") == "enter\n")
+    #expect(r.h.tmux.calls("display-message").isEmpty && r.h.tmux.calls("set-buffer").isEmpty && r.h.tmux.calls("if-shell").isEmpty,
+            "never on this Mac")
+    // A prompt on the host's screen: nothing more is typed.
+    try Data("Would you like to run the following command?\n\n› 1. Yes, proceed (y)\n  2. No (esc)\n".utf8)
+      .write(to: URL(fileURLWithPath: r.state + "/screen"))
+    await r.h.send(connection, .wake(session: atlas, try wake("wake-0000002")), id: "prompt")
+    #expect(transport.events().first.map(errorCode) == .notReady)
+    try FileManager.default.removeItem(atPath: r.state + "/screen")
     // Another session took the name on the host since: listed again first, it is refused and nothing is typed.
     try r.seed(["hm-acme-atlas|1700000099|0|0|acme|Atlas"])
-    await r.h.send(connection, .wake(session: atlas, wake), id: "again")
+    await r.h.send(connection, .wake(session: atlas, try wake("wake-0000003")), id: "again")
     #expect(transport.take().first.map { errorCode($0.event) } == .noSuchSession)
-    #expect(r.read(r.state + "/keys-hm-acme-atlas")?.split(separator: "\n").count == 1)
+    #expect(r.read(r.state + "/typed-hm-acme-atlas") == "Hivemind: wake up; read your mail")
+  }
+
+  @Test func whenAHostCannotBeListedNowItsLastListNeverVouchesForAWakeOrAnExactStop() async throws {
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    try r.seed(["hm-acme-atlas|1700000000|0|0|acme|Atlas"])
+    await r.h.start()
+    let (transport, connection) = await r.h.client()
+    await r.h.send(connection, .sessionsList)
+    #expect(transport.events().first.map { if case .sessions(let items) = $0 { items.map(\.name) } else { [] } } == [atlas],
+            "listed once, the session is known")
+    // The host stops answering: the last list stays, but proves nothing about which session holds the name now.
+    r.hosts.failing = "ssh: connect to host mini.local port 22: Operation timed out"
+    let wake = try BrokerWake(expect: BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_700_000_000_000), project: "acme",
+                              agent: "Atlas", text: "Hivemind: wake up", token: "wake-0000001", issuedAt: 1_000_000_000)
+    await r.h.send(connection, .wake(session: atlas, wake), id: "w")
+    #expect(transport.events().first == .error(code: .internal,
+      message: "the sessions of Build Mac could not be listed just now, so nothing was typed into hm-acme-atlas", stream: nil))
+    await r.h.send(connection, .kill(session: atlas, expect: BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_700_000_000_000)),
+                   id: "k")
+    #expect(transport.events().first == .error(code: .internal,
+      message: "the sessions of Build Mac could not be listed just now, so hm-acme-atlas was not stopped", stream: nil))
+    #expect(r.read(r.state + "/typed-hm-acme-atlas") == nil && r.read(r.state + "/sessions")?.contains("hm-acme-atlas") == true,
+            "nothing typed, nothing stopped")
   }
 
   @Test func aHostSessionNotListedYetIsFoundThereAndOneThatEndedIsNoSuchSession() async throws {
