@@ -529,9 +529,9 @@ these sessions ended when Hivemind stopped.
   [permission profile](worker-templates.md#launch-agent) is the one its lost
   session started with, as the broker recorded it, else as its card recorded
   it, else the one picked on its card, else the sheet's pick for its project
-  (a task-bound worker's is its template's launch's, as the server keeps it),
-  capped at the project's permission maximum as the server has it right before
-  each batch, and again before a launch after a clone. They start in the background, each in its own
+  (a task-bound worker's is its template's launch's, as the server keeps it
+  right before each batch, and again before a launch after a clone), never
+  capped at the project's permission maximum, which limits brains only. They start in the background, each in its own
   session on its host, in batches the app takes at once (at most 24, one batch
   a second), a missing project folder on a host cloned once Human agrees
   ([Clone](remote-hosts.md#launch)). The Resume cards of the sessions the broker

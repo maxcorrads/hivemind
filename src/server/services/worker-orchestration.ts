@@ -29,10 +29,7 @@ export const cliHome = () => process.env.HIVEMIND_CLI_HOME || os.homedir();
 const transcriptConversations: ConversationFinder = agents => lastConversations(cliHome(), agents);
 
 type Deps = Core & {
-  readonly projects: {
-    getProject(id: string): { worktree: string | null; maxPermissionProfile?: PermissionProfile };
-    listProjects(): { slug: string; maxPermissionProfile?: PermissionProfile }[];
-  };
+  readonly projects: { getProject(id: string): { worktree: string | null; maxPermissionProfile?: PermissionProfile } };
   readonly identity: IdentityService;
   readonly workerTemplates: WorkerTemplateStore;
   readonly launcherQueue: LauncherQueue;
@@ -79,20 +76,18 @@ export class WorkerOrchestration {
   }
 
   /**
-   * Launch agent's permissions as they are now (docs/worker-templates.md#launch-agent): each project's maximum, which a
-   * launch is checked against right before it starts, and the profile each task-bound worker's session runs with
-   * (sessionProfile), which its resume keeps: a worker template's profile is not Launch agent's to choose.
+   * Launch agent's permissions as they are now (docs/worker-templates.md#launch-agent): the profile each task-bound
+   * worker's session runs with (sessionProfile), which its resume keeps, read right before each launch: a worker
+   * template's profile is not Launch agent's to choose. The project's maximum is not here: it limits brains only.
    */
   launchPermissions(): LaunchPermissionsView {
-    const maximums = Object.fromEntries(this.deps.projects.listProjects()
-      .map(project => [project.slug, project.maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM]));
     const workers: Record<string, TemplatePermissionProfile> = {};
     for (const agent of this.deps.identity.listAgents()) {
       if (agent.removedAt !== undefined || agent.archivedAt !== undefined) continue;
       const profile = this.sessionProfile(agent);
       if (profile) workers[agent.id] = profile;
     }
-    return { maximums, workers };
+    return { workers };
   }
 
   roster(brain: Agent): Agent[] {

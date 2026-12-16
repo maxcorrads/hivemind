@@ -285,8 +285,8 @@ const seat = (id: string, name: string, role: "brain" | "worker"): Agent => ({ i
 async function mountLaunchSheet(agents: Agent[] = []) {
   const original = { launchContext: api.launchContext, accounts: api.accounts, hosts: api.hosts, launchPermissions: api.launchPermissions };
   api.launchContext = async () => launchContext;
-  // Each project's maximum as a new project has it, checked right before each launch (docs/worker-templates.md#launch-agent).
-  api.launchPermissions = async () => ({ maximums: { acme: "read-only" }, workers: {} });
+  // No task-bound worker, whose profile is read right before each launch (docs/worker-templates.md#launch-agent).
+  api.launchPermissions = async () => ({ workers: {} });
   // A loaded catalog with no account and no hosts: a launch of codex or claude waits for the catalog, then runs as before
   // accounts, on this Mac.
   api.accounts = async () => ({ accounts: [], policies: { codex: "sequential", claude: "sequential" }, usage: [] });

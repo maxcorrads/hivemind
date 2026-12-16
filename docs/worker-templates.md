@@ -292,23 +292,11 @@ replaces that session, even after you give its template a profile.
 ### Launch agent
 
 **Launch agent** has the same **Permissions** select, below Model, for the brains and fixed workers it starts (#468).
-It offers the profiles up to the project's [permission maximum](#the-projects-maximum-and-relaunches), narrowest
-first, then Unmanaged. Every project's maximum starts at Read-only, so the sheet then offers Read-only and Unmanaged:
-raise the maximum in **Project settings** to launch with Development or Full. The sheet remembers the last pick per
-project, in Hivemind.app with its other launch settings (`profiles` in the stored settings, by project slug). A project
-where you never picked one launches Unmanaged, exactly as before profiles. A pick above a maximum lowered since
-launches at the maximum, and the sheet says so; the pick itself is kept, so raising the maximum again gives it back.
-
-**Checked right before the launch.** The sheet reads each project's maximum from the server when it opens
-(`GET /api/ui/launch-permissions`) and again right before each launch, after the accounts are resolved, and once more
-before a launch that waited for a [clone](remote-hosts.md#launch). A maximum another window lowered meanwhile is never
-exceeded: the launch goes at the new maximum, and the sheet says which agents started with less.
-
-**The project it joins.** The command is capped at the selected project's maximum, so the agent must join that
-project. With **pass project on join** off, the server takes the project whose registered worktree the agent starts
-in, which may be another one; with more than one project, a launch with a profile other than Unmanaged then starts
-only in the selected project's own registered worktree, as written there, and the sheet otherwise asks you to pass the
-project or to start it there.
+It offers every profile, narrowest first, then Unmanaged. The project's
+[permission maximum](#the-projects-maximum-and-relaunches) does not limit it: the maximum limits brains only, and here
+you choose. The sheet remembers the last pick per project, in Hivemind.app with its other launch settings (`profiles`
+in the stored settings, by project slug). A project where you never picked one launches Unmanaged, exactly as before
+profiles.
 
 The command comes from the same launch builder as a template's: the preview shows it, Claude gets its settings file,
 Codex and Cursor their flags, and with a profile other than Unmanaged the sheet's CLI flags may not set permissions
@@ -332,21 +320,23 @@ started reports that session: the broker gives a free `hm-<project>-new-<n>` nam
 earlier agent that still reports it takes nothing. The card's own **Permissions** select is a separate pick
 (`profile`); its empty choice is **As its last launch** when the record is known, else **Same as above**, the sheet's
 pick for the agent's project, as for an agent last launched before profiles or started by hand. **Resume same
-agents** starts each agent with its card's pick, else its record, else the sheet's pick, capped at its project's
-maximum as the server has it then (the card says when it is). An agent whose session still runs keeps that
-session, and with it its permissions: its card shows the profile its launch recorded, whatever the maximum is now, and
-when no command could be built to start it again (a profile and conflicting flags, say), it is left out of the launch
+agents** starts each agent with its card's pick, else its record, else the sheet's pick, whatever the project's
+maximum. An agent whose session still runs keeps that session, and with it its permissions: its card shows the
+profile its launch recorded, and when no command could be built to start it again (a profile and conflicting flags,
+say), it is left out of the launch
 rather than holding up the others. A Launch sheet left open takes in what the app records meanwhile (a new agent
 that joined, a launch, restart recovery), and an answer that arrives later (Find last conversations) keeps a pick you
 made while it was on its way. [Restart recovery](terminal-broker.md#restart-recovery) resumes each lost session with
 the profile it started with: Hivemind Server.app records it with the session when the broker creates it (`profile` in
 `sessions.json`), so it survives a lost browser store and a crash before the launch was acknowledged; else the card's
-record, else its pick, else the sheet's.
+record, else its pick, else the sheet's. Neither caps it at the project's maximum.
 
 **Task-bound workers.** A worker started from a template, by a brain's request or **From a template…**, keeps its
 template's profile: Resume same agents and restart recovery start it with the profile its session runs with as the
-server keeps it (what its launch was handed out with, else its template's), not capped by the maximum, which does not
-limit a template, and never with the project's pick. Its card shows the profile, with nothing to pick; until the server
+server keeps it (what its launch was handed out with, else its template's), and never with the project's pick. The
+sheet reads it from the server when it opens (`GET /api/ui/launch-permissions`) and again right before each launch,
+after the accounts are resolved, and once more before a launch that waited for a [clone](remote-hosts.md#launch);
+restart recovery reads it right before each batch. Its card shows the profile, with nothing to pick; until the server
 answered, it waits. Its brain relaunches it with another profile (`relaunch_worker`).
 
 **What the server knows.** The profile of a fixed agent's launch is kept by Hivemind.app and the broker only. The launch
@@ -358,11 +348,12 @@ as a Read-only worker's. The server itself does not know it: `whoami` and `/api/
 
 ### The project's maximum and relaunches
 
-**Project settings → What agents may do → Permission maximum** is how far a brain may widen a worker's profile without asking you, and how far
-[Launch agent](#launch-agent) offers. Every project starts at Read-only, the narrowest profile, so a brain widens nothing until you raise it. It does not limit
-what a template itself picks. The sheet sends the maximum only when you changed it, together with the value it read:
-when another window changed it meanwhile, the save is refused ("changed elsewhere"), so an old sheet cannot put back a
-maximum you lowered.
+**Project settings → What agents may do → Permission maximum** is how far a brain may widen a worker's profile without asking you. It
+limits brains only: it does not limit what a template itself picks, nor what you pick in
+[Launch agent](#launch-agent). Every project starts at Read-only, the narrowest profile, so a brain widens nothing
+until you raise it. The sheet sends the maximum only when you changed it, together with the value it read: when another window
+changed it meanwhile, the save is refused ("changed elsewhere"), so an old sheet cannot put back a maximum you
+lowered.
 
 A worker whose CLI refuses something the task needs blocks its task with the reason `permission`
 (`task_event {type: "block", needed, reason: "permission"}`), naming the refused command or file; it never works around

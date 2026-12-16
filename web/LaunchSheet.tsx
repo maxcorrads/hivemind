@@ -30,8 +30,8 @@ import {
   withLastLaunch, type LaunchSettings, type Place, type Tune,
 } from "./launch-settings.ts";
 import {
-  cardProfile, conversationProblem, findLastConversations, joinProjectProblem, profileNow, projectMaximum, resolvedAccountProblem, resumeSeat,
-  sheetProfile, taskBound, withConversation, type ProfiledSeat,
+  cardProfile, conversationProblem, findLastConversations, profileNow, resolvedAccountProblem, resumeSeat, sheetProfile, taskBound,
+  withConversation, type ProfiledSeat,
 } from "./resume-launch.ts";
 import { launchWithClone, useCloneFlow } from "./CloneLaunch.tsx";
 import { recordedHost } from "./restart-recovery.ts";
@@ -41,8 +41,8 @@ import { RelativeTime } from "./RelativeTime.tsx";
 import { seniorityLabel } from "./labels.ts";
 import { hivemindToolsNote, LaunchPermissions } from "./LaunchPermissions.tsx";
 import {
-  PERMISSION_PROFILE_LABELS, UNMANAGED_PROFILE, cappedPermissionProfile, launchPermissionProfiles, permissionProfileApplied,
-  permissionProfileEffect, type LaunchPermissionsView, type TemplatePermissionProfile,
+  PERMISSION_PROFILE_LABELS, TEMPLATE_PERMISSION_PROFILES, UNMANAGED_PROFILE, permissionProfileApplied, permissionProfileEffect,
+  type LaunchPermissionsView, type TemplatePermissionProfile,
 } from "../src/shared/permission-profiles.ts";
 
 /** The Hivemind connection of a project on a host ("" for this Mac): each host's launches get its own MCP. */
@@ -150,8 +150,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const [accountPins, setAccountPins] = useState<Partial<Record<AccountDriver, string>>>(initial.accountPins);
   // The Permissions pick per project (docs/worker-templates.md#launch-agent), kept in this browser like the rest.
   const [profiles, setProfiles] = useState<Record<string, TemplatePermissionProfile>>(initial.profiles);
-  // Each project's permission maximum and each task-bound worker's profile as the server has them (read when the sheet
-  // opens and again right before each launch); until then a new launch's preview uses the page's project.
+  // Each task-bound worker's profile as the server has it (read when the sheet opens and again right before each launch).
   const [permissionsView, setPermissionsView] = useState<LaunchPermissionsView | null>(null);
   const [permissionsError, setPermissionsError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<AccountsView | null>(null);
@@ -237,10 +236,8 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const project = projects.find((p) => p.slug === projectSlug) ?? projects[0];
   const hiveName = project?.name ?? "";
   const registeredPath = project?.worktree ?? "";
-  const maximums = permissionsView?.maximums;
-  const maximumOf = (hive: Project | undefined) => projectMaximum(hive, maximums);
-  // A new launch's profile: the last pick in this project, capped at its permission maximum as it is now.
-  const launchProfile = sheetProfile(profiles, project, maximums);
+  // A new launch's profile: the last pick in this project, whatever its permission maximum (that limits brains only).
+  const launchProfile = sheetProfile(profiles, project);
 
   useEffect(() => {
     if (!pathDirty) setWorkspacePath(registeredPath);
@@ -345,10 +342,6 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const built = useMemo(() => {
     try {
       if (contextError) throw new Error(contextError);
-      // Its command is capped at the selected project's maximum, so it must join that project.
-      const joinProblem = joinProjectProblem({ profile: launchProfile, passProject, cdWorktree, workspacePath, project,
-        projectCount: projects.length });
-      if (joinProblem) throw new Error(joinProblem);
       const input: LaunchInput = {
         ...shared,
         ...projectLaunchTools(launchContext, project ?? projects.find((p) => p.slug === projectSlug)),
@@ -361,8 +354,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         resume: false,
         permissionProfile: launchProfile,
       };
-      // Built again at Launch under the account the server picks, which decides the command, and with the profile the
-      // project's maximum allows then.
+      // Built again at Launch under the account the server picks, which decides the command.
       const build = (account: LaunchAccount | null, profile?: TemplatePermissionProfile): LaunchCommand =>
         buildLaunchCommand({ ...input, account, ...(profile ? { permissionProfile: profile } : {}) });
       const launch = build(pinnedAccount(software, sheetPin(software)));
@@ -405,9 +397,9 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       const driver = accountDriverForSoftware(seatSoftware);
       const pin = driver ? tunes[agent.name]?.account ?? accountPins[driver] ?? "" : "";
       // A task-bound worker's is its session's, as the server keeps it (null until read); any other's is its card's (the one
-      // chosen on it, else its last launch's), else the Permissions pick of its project, capped at that project's maximum.
+      // chosen on it, else its last launch's), else the Permissions pick of its project.
       const worker = taskBound(agent) ? agent.id : null;
-      const known = worker === null ? cardProfile(tunes[agent.name], sheetProfile(profiles, hive, maximums), projectMaximum(hive, maximums))
+      const known = worker === null ? cardProfile(tunes[agent.name], sheetProfile(profiles, hive))
         : permissionsView ? permissionsView.workers[worker] ?? UNMANAGED_PROFILE : null;
       const profile = known ?? UNMANAGED_PROFILE;
       const seat = resumeSeat({
@@ -628,17 +620,16 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   // The launches the preview shows, each in its own tmux session (reused when that employee's is still running),
   // optionally with a Terminal window attached. Each keeps the software it runs and the account pin it resolves, for its
   // account, its card's employee, whether it reuses a running session, which keeps the account it started with, and the
-  // profile its command has, which is checked against the server's maximum again right before the launch.
+  // profile its command has: a task-bound worker's is read from the server again right before the launch.
   type Seat = ProfiledSeat & { launch: TerminalSessionLaunch; software: string; kept: boolean; pin: string; name: string | null;
     build: (account: LaunchAccount | null, profile?: TemplatePermissionProfile) => LaunchCommand };
   const seats: Seat[] = resume
     ? (canLaunchAll ? resumeBlocks.flatMap((b) => {
         if (!b.ok) return [];
         const driver = accountDriverForSoftware(b.software);
-        const seatProject = b.hive?.slug ?? b.agent.project ?? projectSlug;
         return [{ software: b.software, kept: running.has(b.agent.id), name: b.agent.name, pin: driver ? cardPin(b.agent.name, driver) : "",
-          profile: b.profile, project: seatProject, worker: b.worker, build: b.build, launch: {
-            project: seatProject, agent: b.agent.name,
+          profile: b.profile, worker: b.worker, build: b.build, launch: {
+            project: b.hive?.slug ?? b.agent.project ?? projectSlug, agent: b.agent.name,
             title: seatTitle(b.hive?.name ?? "", b.agent.name), ...b.launch,
             // The session this employee already runs in, even one named hm-<project>-new-<n>, is reused.
             session: agentTerminalSession(b.agent),
@@ -648,8 +639,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           } }];
       }) : [])
     : (canLaunchOne && built.ok
-      ? [{ software, kept: false, name: null, pin: sheetPin(software), profile: launchProfile, project: project?.slug ?? projectSlug,
-          worker: null, build: built.build,
+      ? [{ software, kept: false, name: null, pin: sheetPin(software), profile: launchProfile, worker: null, build: built.build,
           launch: { project: project?.slug ?? projectSlug, agent: null, title: seatTitle(hiveName, `new ${role}`),
             ...built.launch, ...launchEnv, ...onHost } }] : []);
   const terminalLaunches = seats.map((seat) => seat.launch);
@@ -726,8 +716,8 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       : `${reused} already running; only the others were started.` };
   };
   /**
-   * The permissions a running employee's session has, whatever the maximum says now: a task-bound worker's as the
-   * server keeps them, any other's as its last launch from the app recorded them; null when not known.
+   * The permissions a running employee's session has: a task-bound worker's as the server keeps them, any other's as its
+   * last launch from the app recorded them; null when not known.
    */
   const runningProfile = (block: (typeof resumeBlocks)[number]): TemplatePermissionProfile | null =>
     block.worker !== null ? (block.profileKnown ? block.profile : null) : tunes[block.agent.name]?.lastProfile ?? null;
@@ -746,8 +736,8 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           setLaunchNote({ error: true, text: outcome.text });
           return;
         }
-        // Each project's maximum and each task-bound worker's profile as the server has them now, not as the page read
-        // them (docs/worker-templates.md#launch-agent): another window may have lowered a maximum since.
+        // Each task-bound worker's profile as the server has it now, not as the page read it
+        // (docs/worker-templates.md#launch-agent): its brain may have relaunched it with another since.
         const permissionsNow = async () => {
           try {
             const view = await api.launchPermissions();
@@ -762,7 +752,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         // Only new sessions take an account, their own driver's and pin's: a running employee's session keeps the one it
         // started with, and its launch carries none. A new session's command is built again under the account the
         // server answered, which decides what runs (docs/accounts.md#command), so the command never names an account's
-        // own command without that account. Each one is built with the profile allowed now, which the broker records.
+        // own command without that account. Each one is built with its profile as it is now, which the broker records.
         const launches = seats.map((seat, index): TerminalSessionLaunch => {
           const profile = launched[index]!;
           if (seat.kept) return { ...seat.launch, ...(profile === seat.profile ? {} : seat.build(null, profile)), profile };
@@ -802,11 +792,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           [string, SessionPlace] => [session, { host: seat.launch.host ?? "", ...(account ? { account } : {}), profile,
             project: seat.launch.project }])), startedAt);
         const note = describeLaunch(launches, result);
-        // A maximum lowered since the sheet read it: the launch went at the maximum, and the sheet says so.
-        const lowered = created.filter(({ seat, profile }) => seat.worker === null && profile !== seat.profile)
-          .map(({ seat, profile }) => `${seat.name ?? `the new ${role}`} with ${PERMISSION_PROFILE_LABELS[profile]}`);
-        setLaunchNote(note ?? (lowered.length ? { error: false,
-          text: `A permission maximum was lowered meanwhile, so ${lowered.join(", ")} started at it.` } : null));
+        setLaunchNote(note);
         if (note?.error) return;
         markDone(openInTerminal ? terminalKey : backgroundKey);
       })
@@ -1017,8 +1003,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
               remember({ model: next.model, effort: next.effort });
             }}
           />
-          <LaunchPermissions software={software} value={launchProfile} maximum={maximumOf(project)}
-            picked={project && Object.hasOwn(profiles, project.slug) ? profiles[project.slug] : undefined}
+          <LaunchPermissions software={software} value={launchProfile}
             note={resume ? "Each agent resumes with the permissions its last launch had, as its card says; these are for agents whose permissions are not known. A task-bound worker keeps its template's." : null}
             onChange={(next) => {
               const slug = project?.slug ?? projectSlug;
@@ -1294,24 +1279,18 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                     {!kept && block.worker === null && (
                       <label>
                         Permissions
-                        <select value={tune?.profile ? cappedPermissionProfile(tune.profile, maximumOf(block.hive)) : ""}
+                        <select value={tune?.profile ?? ""}
                           onChange={(e) => setTune(block.agent.name, { profile: (e.target.value || undefined) as TemplatePermissionProfile | undefined })}>
                           <option value="">
                             {tune?.lastProfile
-                              ? `As its last launch (${PERMISSION_PROFILE_LABELS[cappedPermissionProfile(tune.lastProfile, maximumOf(block.hive))]})`
-                              : `Same as above (${PERMISSION_PROFILE_LABELS[sheetProfile(profiles, block.hive, maximums)]})`}
+                              ? `As its last launch (${PERMISSION_PROFILE_LABELS[tune.lastProfile]})`
+                              : `Same as above (${PERMISSION_PROFILE_LABELS[sheetProfile(profiles, block.hive)]})`}
                           </option>
-                          {launchPermissionProfiles(maximumOf(block.hive)).map((profile) => (
+                          {TEMPLATE_PERMISSION_PROFILES.map((profile) => (
                             <option key={profile} value={profile}>{PERMISSION_PROFILE_LABELS[profile]}</option>
                           ))}
                         </select>
                       </label>
-                    )}
-                    {!kept && block.worker === null && (tune?.profile ?? tune?.lastProfile) && (tune?.profile ?? tune?.lastProfile) !== block.profile && (
-                      <p className="help-p">
-                        {PERMISSION_PROFILE_LABELS[(tune?.profile ?? tune?.lastProfile)!]} is above {block.hive?.name ?? "its project"}'s permission
-                        maximum now: it launches with {PERMISSION_PROFILE_LABELS[block.profile]}.
-                      </p>
                     )}
                     {!kept && block.worker !== null && block.profileKnown && (
                       <p className="help-p">
