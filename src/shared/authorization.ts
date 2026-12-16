@@ -2,10 +2,10 @@ import { z } from "zod";
 import type { Question, QuestionChoice } from "./questions.ts";
 
 /**
- * Per-project authorization rules (docs/authorization-rules.md): what agents may do without asking Human. Nothing is
- * allowed by default; Human adds rules in the project's settings. Rules are instructions in the standing orders and
- * task assignments, and decisions are recorded on the thread and the task timeline: Hivemind cannot enforce what an
- * agent runs in its own terminal.
+ * Per-project authorization rules (docs/authorization-rules.md): what agents may do without asking Human, and what the
+ * brain that assigned a task may authorize in Human's place. Nothing is allowed by default; Human adds rules in the
+ * project's settings. Rules are instructions in the standing orders and task assignments, and decisions are recorded
+ * on the thread and the task timeline: Hivemind cannot enforce what an agent runs in its own terminal.
  */
 
 /** The fixed catalog: actions outside an agent's worktree that commonly wait for Human. */
@@ -16,8 +16,26 @@ export type AuthorizationRuleAction = AuthorizationAction | "custom";
 /** What an authorization request names: a catalog action, or `other` for anything else. */
 export const AUTHORIZATION_REQUEST_ACTIONS = [...AUTHORIZATION_ACTIONS, "other"] as const;
 export type AuthorizationRequestAction = (typeof AUTHORIZATION_REQUEST_ACTIONS)[number];
-/** `allow`: the agent goes ahead without asking. `ask`: it asks Human every time, as for an action no rule covers. */
-export type AuthorizationDecision = "allow" | "ask";
+/**
+ * `allow`: the agent goes ahead without asking. `brain`: a worker asks the brain that assigned its task, which approves
+ * or denies in Human's place (Human decides when that brain does not answer in time or is offline). `ask`: it asks
+ * Human every time, as for an action no rule covers.
+ */
+export const AUTHORIZATION_DECISIONS = ["allow", "brain", "ask"] as const;
+export type AuthorizationDecision = (typeof AUTHORIZATION_DECISIONS)[number];
+/** How each decision reads in the settings. */
+export const AUTHORIZATION_DECISION_LABELS: Record<AuthorizationDecision, string> = {
+  allow: "Allowed",
+  brain: "Brain approves",
+  ask: "Ask me",
+};
+/**
+ * How long the brain that assigned a task has to decide a request the rules leave to it. After that, or as soon as
+ * it is offline, the request escalates to Human, in Needs you.
+ */
+export const BRAIN_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
+/** Why a request the rules leave to a brain went to Human: the brain did not answer in time, or it was offline. */
+export type AuthorizationEscalation = "timeout" | "offline";
 
 export const AUTHORIZATION_LIMITS = { customRules: 8, text: 240, request: 400 } as const;
 /**
@@ -65,10 +83,11 @@ const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const oneLine = (max: number) => z.string().trim().min(1).max(max)
   .refine(value => !HIDDEN.test(value), "Use one line of visible text: no line breaks, tabs or invisible characters");
 const same = (a: string, b: string) => a.replace(/\s+/gu, " ").toLowerCase() === b.replace(/\s+/gu, " ").toLowerCase();
+const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
 export const authorizationRuleSchema = z.object({
   action: z.enum([...AUTHORIZATION_ACTIONS, "custom"]),
-  decision: z.enum(["allow", "ask"]),
+  decision: z.enum(AUTHORIZATION_DECISIONS),
   text: oneLine(AUTHORIZATION_LIMITS.text).optional(),
   requireCiGreen: z.boolean().optional(),
   requireBrainAccepted: z.boolean().optional(),
@@ -78,7 +97,7 @@ export const authorizationRuleSchema = z.object({
   const conditions = rule.requireCiGreen !== undefined || rule.requireBrainAccepted !== undefined;
   if (conditions && rule.action !== "merge_pull_request")
     ctx.addIssue({ code: "custom", path: ["action"], message: "Only the merge rule has conditions" });
-  if (rule.decision === "ask" && (rule.requireCiGreen || rule.requireBrainAccepted))
+  if (rule.decision !== "allow" && (rule.requireCiGreen || rule.requireBrainAccepted))
     ctx.addIssue({ code: "custom", path: ["decision"], message: "Conditions apply to an allowed merge only" });
 });
 
@@ -119,9 +138,79 @@ export const authorizationRequestSchema = z.object({
   action: z.enum(AUTHORIZATION_REQUEST_ACTIONS),
   request: oneLine(AUTHORIZATION_LIMITS.request),
 }).strict();
-export type AuthorizationRequest = z.infer<typeof authorizationRequestSchema>;
-/** Human's decision on a request: an option, or `other` when Human answered in words instead. */
+/**
+ * A request as stored and shown: the marker, and for a worker's request sent to the brain under a custom rule set to
+ * Brain approves (approver "brain" with `rule`), that rule's text as Human wrote it, so whoever decides reads it.
+ */
+export type AuthorizationRequest = z.infer<typeof authorizationRequestSchema> & { rule?: string };
+/** The decision on a request: an option, or `other` when Human answered in words instead (a brain never does). */
 export type AuthorizationOutcome = "approved" | "denied" | "other";
+
+/** Who decides a request: Human, or the brain that assigned the asking worker's task. */
+export type AuthorizationApproverRole = "brain" | "human";
+/**
+ * The custom rule a worker's request relies on to go to the brain (approver "brain"): its text, as the orders or the
+ * task's `taskEvent.authorization` give it, and the revision of the rules it was read in.
+ */
+export const authorizationRuleReferenceSchema = z.object({
+  text: oneLine(AUTHORIZATION_LIMITS.text),
+  revision: z.number().int().positive().safe(),
+}).strict();
+export type AuthorizationRuleReference = z.infer<typeof authorizationRuleReferenceSchema>;
+
+/**
+ * What an agent passes to `ask_human` as `authorization`: the request, and optionally who it is for. Without
+ * `approver` the action's own rule decides (authorizationRoute); a worker names `brain`, with the custom rule set to
+ * Brain approves that covers the action (`rule`), when the action's own rule does not leave it to the brain, and
+ * `human` when an "Ask me" custom rule also covers it.
+ */
+export const authorizationAskSchema = authorizationRequestSchema.extend({
+  approver: z.enum(["brain", "human"]).optional(),
+  rule: authorizationRuleReferenceSchema.optional(),
+}).strict().refine(input => input.rule === undefined || input.approver === "brain",
+  { message: 'rule names the custom rule a request for the brain relies on: pass it with approver "brain"', path: ["rule"] });
+
+/** Who decides a worker's request, or why it cannot go where the worker asked (`status` is the HTTP refusal). */
+export type AuthorizationRoute = { approver: "human" } | { approver: "brain"; rule?: string } | { refused: string; status: 400 | 409 };
+
+/**
+ * Who decides a worker's request under `current`, the project's rules as they are now. Without `wanted`, the action's
+ * own rule: "Brain approves" sends it to the brain, anything else (no rule included) to Human. `human` always goes to
+ * Human. `brain` is refused when the action's own rule is "Ask me" (it wins). Otherwise it needs the action's own rule
+ * set to Brain approves, or `reference`: a custom rule set to Brain approves, named by its text, in the current
+ * revision. A reference to rules since changed is refused (409), so a worker with stale orders rereads them; one to a
+ * rule that is gone, or not Brain approves, is refused (400). Whether the custom rule covers the action is the deciding
+ * brain's call: it reads the rule with the request. Only for a worker asking in the thread of a task a brain assigned
+ * it: everything else goes to Human (QuestionService).
+ */
+export function authorizationRoute(current: AuthorizationSnapshot, action: AuthorizationRequestAction,
+  wanted?: AuthorizationApproverRole, reference?: AuthorizationRuleReference): AuthorizationRoute {
+  if (wanted === "human") return { approver: "human" };
+  const own = action === "other" ? undefined : current.rules.find(rule => rule.action === action);
+  if (wanted === undefined) return { approver: own?.decision === "brain" ? "brain" : "human" };
+  const label = lower(AUTHORIZATION_ACTION_LABELS[action]);
+  if (own?.decision === "ask")
+    return { status: 400, refused: `The rules leave "${label}" to Human (Ask me): ask without approver, or with approver "human"` };
+  if (reference) {
+    if (reference.revision !== current.revision) return { status: 409, refused: `The authorization rules changed since revision `
+      + `${reference.revision} (now ${current.revision}): reread them (whoami with orders=true), then ask again` };
+    const named = current.rules.find(rule => rule.action === "custom" && same(rule.text!, reference.text));
+    if (named?.decision !== "brain") return { status: 400, refused: `No custom rule "${reference.text}" set to Brain approves in `
+      + `revision ${current.revision}: ask without approver, or with approver "human"` };
+    return { approver: "brain", rule: named.text! };
+  }
+  if (own?.decision === "brain") return { approver: "brain" };
+  return { status: 400, refused: current.rules.some(rule => rule.action === "custom" && rule.decision === "brain")
+    ? `Only a custom rule leaves "${label}" to the assigning brain: name the one set to Brain approves that covers it as rule {text, revision}, as your orders give it`
+    : `No rule leaves "${label}" to the assigning brain: ask without approver, or with approver "human"` };
+}
+
+/** The brain's decision on a request the rules leave to it (MCP `decide_authorization`): approve or deny, with a reason. */
+export const decideAuthorizationSchema = z.object({
+  decision: z.enum(["approve", "deny"]),
+  reason: oneLine(AUTHORIZATION_LIMITS.request).optional(),
+}).strict();
+export type DecideAuthorizationInput = z.infer<typeof decideAuthorizationSchema>;
 
 export const APPROVE_LABEL = "Approve";
 export const DENY_LABEL = "Deny";
@@ -143,11 +232,13 @@ export function authorizationOutcome(choice: QuestionChoice): AuthorizationOutco
   return choice.selected[0] === APPROVE_LABEL ? "approved" : "denied";
 }
 
-const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+const VERDICTS: Record<AuthorizationDecision, string> = {
+  allow: "Allowed without asking", brain: "Ask the assigning brain first", ask: "Ask Human first",
+};
 
 /** One rule as a sentence of the standing orders and the task assignment. */
 export function ruleSentence(rule: AuthorizationRule): string {
-  const verdict = rule.decision === "allow" ? "Allowed without asking" : "Ask Human first";
+  const verdict = VERDICTS[rule.decision];
   if (rule.action === "custom") return `${verdict} (Human's words): ${rule.text}`;
   const conditions = [rule.requireCiGreen ? "its CI checks are green" : "", rule.requireBrainAccepted ? "the assigning brain accepted the task's result" : ""]
     .filter(Boolean);

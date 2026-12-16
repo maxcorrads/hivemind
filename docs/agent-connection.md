@@ -210,6 +210,20 @@ thread, with the typed event in `pullRequest`, when its checks finish, on a conf
 tell agents to use it and keep waiting for mail instead of blocking a turn on `gh pr checks --watch`. Restart agents'
 MCP clients after upgrading so that they list the tool, and ask running agents for `whoami` with `orders=true`.
 
+### Brain approves (#467)
+
+A rule can now leave an action to the brain that assigned the task: a worker's authorization request for it goes to
+that brain, in the task's thread, instead of Human. The brain gets it through `wait` (a compact item carries
+`authorizationRequest: {action, request, rule?, contractVersion}`) and decides with the new brain tool
+`decide_authorization` (`{questionId, decision: "approve" | "deny", reason?}`; HTTP
+`POST /api/agent/questions/<id>/decision`; CLI `hivemind decide-authorization`). The worker receives the decision as
+`questionAnswer`, as it would Human's. `ask_human`'s `authorization` takes an optional `approver` (`"brain"` or
+`"human"`) for requests a custom rule decides (with `"brain"`, `rule: {text, revision}` names that custom rule as the
+orders give it), and returns `approver`, the name of who decides. If the brain does not decide within 10 minutes, or
+is offline, the request goes to Human. See [Brain approves](authorization-rules.md#brain-approves). Restart every
+agent's MCP client after upgrading so that brains list the tool, and ask running agents for `whoami` with
+`orders=true`: the orders say how to ask and how to decide.
+
 `executionId` is gone from every tool schema. Every channel parameter accepts a UUID, a name or `#name`. The MCP server reports the package version.
 
 `send` with `file` (and `hivemind send --file`) uploads any readable file, of any type, except sensitive ones: anything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`, `~/.docker`, `~/.azure`, `~/.password-store`, `~/.hivemind` (and `HIVEMIND_HOME`, and the data folder of the server that launched the agent) with the backup folders beside it (`…-backups`, `…-backup-*`), the files `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials` and `~/.pgpass`, `.env*` files, SSH private keys (`id_*` without an extension) and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore` and `*.ppk` files. `.env*` means every file whose name starts with `.env`, `.envrc` and `.env-local` included. Both the path as given and its real path (symlinks resolved) are checked. A refused file posts nothing and says why (`upload refused …`).
@@ -455,7 +469,7 @@ orders and docs name tools by their `name`.
 | --- | --- | --- | --- | --- |
 | `whoami`, `agents`, `channels`, `search`, `history`, `worker_templates`, `get_handoffs`, `get_task` | yes | | | no |
 | `send`, `ask_human`, `wait`, `invite`, `watch_pr` | no | no | no | no |
-| `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
+| `request_worker`, `decide_authorization`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
 | `join` | no | yes | no | no |
 | `relaunch_worker`, `release_worker`, `task_event` | no | yes | yes | no |
 
@@ -509,7 +523,7 @@ such setting from a launch: its approval follows its own allowlist.
 
 Every agent carries the answer to `tools/list` in its context for the whole session: each tool's description and input
 schema. The schemas are about two thirds of it. The sizes below count each definition without its annotations,
-which are for the client; the same test reports their bytes apart (1 831 with no role or for a brain, 1 354 for a
+which are for the client; the same test reports their bytes apart (1 936 with no role or for a brain, 1 354 for a
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
 sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project bots
@@ -517,13 +531,13 @@ were removed, on 2026-12-16 after `task_event`'s `block` gained its optional `re
 permission notes of `worker_templates` and `fetch_file` were added, and with `ask_human` and its authorization marker,
 then with `ask_human`'s file fields (#457), again on 2026-12-16 after the slimming of #471, without
 `set_thread_status` (#472), which took 421 bytes from every list, after six rarely used tools were removed (#473),
-and with `watch_pr` (#466).
+with `watch_pr` (#466), and with `decide_authorization` and the authorization marker's `approver` and `rule` (#467).
 
-| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Without `set_thread_status` (2026-12-16) | After #473 (2026-12-16) | Now, with `watch_pr` (2026-12-16) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes | 16 tools, 15 875 bytes |
+| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Without `set_thread_status` (2026-12-16) | After #473 (2026-12-16) | With `watch_pr` (2026-12-16) | Now, with `decide_authorization` (2026-12-16) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes | 16 tools, 15 875 bytes | 16 tools, 16 135 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 802 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)
@@ -532,7 +546,8 @@ and the `attachmentIds` of questions and options (#457), which added 177. `send`
 file's id that `ask_human` takes (68 bytes).
 `watch_pr` costs 592 bytes: a description of what it reports, and a schema of three plain fields (`number` is sent as a
 plain number, without the 56 bytes of safe-integer bounds an integer carries; the server checks the repository and
-the number in full).
+the number in full). `decide_authorization` (#467) costs a brain 685 bytes,
+and the authorization marker's `approver` and `rule` 260 more in every list.
 
 The slimming of #471 took 10% off a brain's list and 11.2% off a worker's, without changing what a call means:
 
@@ -567,7 +582,8 @@ one from the server's answer.
 The same test holds a budget per role. It was set about 3% above the sizes after #471 alone (24 183 and 16 546
 bytes): 24 850 bytes with no role or for a brain, 17 000 for a worker (they were 27 450 and 18 950). With `ask_human`'s
 file fields the lists came to 421 and 208 bytes under them. Since then the budgets follow the lists down and keep that
-margin: 24 429 and 16 579 bytes without `set_thread_status`, 19 998 and 15 491 without the six tools #473 removed, and
-20 590 bytes with no role or for a brain, 16 083 for a worker, with `watch_pr`. A new tool or a longer definition
+margin: 24 429 and 16 579 bytes without `set_thread_status`, 19 998 and 15 491 without the six tools #473 removed,
+20 590 and 16 083 with `watch_pr`, and 21 535 bytes with no role or for a brain, 16 343 for a worker, with
+`decide_authorization` and the marker's new fields. A new tool or a longer definition
 that passes it fails the test, so the list grows on purpose and not unnoticed. The largest tool that remains is
 `task_event` (about 6.8 KB): its `action` lists every shape, which models need to form the call.

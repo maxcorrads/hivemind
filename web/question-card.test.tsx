@@ -808,3 +808,46 @@ test("asking running agents to reread again after a lost answer sends one messag
   assert.ok(f.host.querySelector(".reread-prompt")!.textContent!.startsWith(`Asked ${f.brain.agent.name} in #general`));
   assert.equal(listRows(f.hive, "messages", { where: { event_type: "action_required" } }).length, 1, "one message");
 });
+
+test("a request the rules leave to the brain says who decides it, when it came to Human and why, and the brain's decision", () => {
+  const set = (questionSet: Partial<Message["questionSet"]> & { status: "open" | "answered" | "closed" }) =>
+    renderToStaticMarkup(<QuestionCard m={{ id: "q", seq: 1, channelId: "c", threadId: null, authorId: "w", authorName: "Forge", authorRole: "worker",
+      body: "", kind: "chat", control: null, mentions: [], createdAt: 1, questionSet: { askerId: "w",
+        authorization: { action: "push_branch", request: "Push the importer branch" }, questions: [{ question: "Push to a branch other than the default branch: Push the importer branch",
+          header: "Authorize", multiSelect: false, options: [{ label: "Approve", description: "Allow" }, { label: "Deny", description: "Do not" }] }],
+        ...questionSet } }} />);
+  // Waiting for the brain: Human sees who decides, and may still decide first.
+  const waiting = set({ status: "open", approver: { id: "b", name: "Atlas" } });
+  assert.match(waiting, /tone-chip accent">Waiting for Atlas</);
+  assert.match(waiting, /The rules leave this to <bdi>Atlas<\/bdi>, the brain that assigned this task\. It comes to you if that brain does\s+not answer within 10 minutes or goes offline; you can also decide it now\./);
+  assert.match(waiting, />Approve<\/button>/, "Human may still decide it first");
+  // Escalated: the decision is Human's, with the reason it came.
+  const late = set({ status: "open", approver: { id: "b", name: "Atlas", escalated: { at: 2, reason: "timeout" } } });
+  assert.match(late, /tone-chip warn">Needs your decision</);
+  assert.match(late, /but it did not answer within 10 minutes: the decision is yours\./);
+  const away = set({ status: "open", approver: { id: "b", name: "Atlas", escalated: { at: 2, reason: "offline" } } });
+  assert.match(away, /but it was offline: the decision is yours\./);
+  // Decided by the brain: the decision, who gave it and its reason, never as markup.
+  const denied = set({ status: "answered", answers: [{ selected: ["Deny"] }], answeredAt: 3, answerMessageId: "d",
+    approver: { id: "b", name: "Atlas", decided: { reason: "<b>CI</b> is red" } } });
+  assert.match(denied, /tone-chip bad has-icon">.*?Denied</);
+  assert.match(denied, /Decided by <bdi>Atlas<\/bdi>, the brain that assigned this task\. Reason: <bdi>&lt;b&gt;CI&lt;\/b&gt; is red<\/bdi>/);
+  assert.doesNotMatch(denied, />Approve<\/button>/);
+  // A request under a custom rule shows that rule, Human's words isolated like the request.
+  const ruled = renderToStaticMarkup(<QuestionCard m={{ id: "q", seq: 1, channelId: "c", threadId: null, authorId: "w", authorName: "Forge",
+    authorRole: "worker", body: "", kind: "chat", control: null, mentions: [], createdAt: 1, questionSet: { askerId: "w", status: "open",
+      authorization: { action: "other", request: "Rerun the importer's CI job", rule: "Rerun a <i>flaky</i> CI job" },
+      questions: [{ question: "Another action: Rerun the importer's CI job", header: "Authorize", multiSelect: false,
+        options: [{ label: "Approve", description: "Allow" }, { label: "Deny", description: "Do not" }] }], approver: { id: "b", name: "Atlas" } } }} />);
+  assert.match(ruled, /Under the custom rule set to Brain approves: <bdi>Rerun a &lt;i&gt;flaky&lt;\/i&gt; CI job<\/bdi>/);
+  assert.doesNotMatch(waiting, /Under the custom rule/);
+  // Human decided it before the brain did: nothing about the brain's decision.
+  const byHuman = set({ status: "answered", answers: [{ selected: ["Approve"] }], answeredAt: 3, answerMessageId: "d", approver: { id: "b", name: "Atlas" } });
+  assert.match(byHuman, /tone-chip ok has-icon">.*?Approved</);
+  assert.doesNotMatch(byHuman, /Decided by|The rules leave this/);
+  // The brain's decision in the thread carries its reason.
+  const answer = renderToStaticMarkup(<QuestionAnswerCard answer={{ questionId: "q", questionSeq: 1, answers: [{ header: "Authorize", selected: ["Deny"] }],
+    authorization: { action: "push_branch", request: "Push the importer branch", decision: "denied", reason: "CI is red" } }} />);
+  assert.match(answer, /tone-chip bad has-icon">.*?Denied</);
+  assert.match(answer, /Reason: <bdi>CI is red<\/bdi>/);
+});
