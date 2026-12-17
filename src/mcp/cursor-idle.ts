@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { terminalSessionName } from "../shared/terminal-session.ts";
-import { removeOnExit, type SocketFile } from "./idle-sockets.ts";
+import { serveSocket } from "./idle-sockets.ts";
 
 /**
  * Zero-token idle listening for Cursor (docs/agent-connection.md, "Cursor"). Cursor's CLI ends every MCP tool call after
@@ -34,9 +34,14 @@ export const CURSOR_IDLE_NEXT = "No mail now. End your turn without output and d
 /** What the stop hook sends when a whole hook wait passed without mail, so the session keeps listening. */
 export const CURSOR_REARM_MESSAGE = "Hivemind: no mail for a long while. End your turn again without output; Hivemind keeps waiting for you.";
 
-/** The private directory for this user's idle sockets: short, so socket paths stay under the 104-byte limit. */
-export function cursorIdleDirectory(uid = os.userInfo().uid): string {
-  return `/tmp/hivemind-idle-${uid}`;
+/**
+ * The private directory for this user's idle sockets: short, so socket paths stay under the 104-byte limit. Named by
+ * the effective uid as the system gives it, so that a uid with no entry in the user database names one too.
+ * HIVEMIND_IDLE_DIR names another, for the MCP process and the hooks alike (tests keep to their own).
+ */
+export function cursorIdleDirectory(uid?: number): string {
+  if (uid === undefined && process.env.HIVEMIND_IDLE_DIR) return process.env.HIVEMIND_IDLE_DIR;
+  return `/tmp/hivemind-idle-${uid ?? process.geteuid?.() ?? os.userInfo().uid}`;
 }
 
 /** The socket of one Hivemind tmux session, named by a digest of the session name. */
@@ -138,47 +143,38 @@ export function startCursorIdleServer(socketPath: string, wait: CursorIdleWait):
 /**
  * A Unix socket server at `socketPath`, in this user's private directory, for a hook of the agent's own session to
  * reach this MCP process (Cursor's stop hook here, Claude Code's prompt hook in ./prompt-hook.ts, the session's hooks in
- * ./session-hooks.ts). A stale file at the path is replaced. The socket is 0600, the listener does not keep the process
- * alive, and the file goes when the process ends, also by a signal (./idle-sockets.ts). `orphaned()`: the path is gone
- * (a process that replaced this one has exited), so the caller may bind it again.
+ * ./session-hooks.ts). The listener binds a name of this process alone and the socket is then published at the path,
+ * in place of whatever file was there (./idle-sockets.ts). The socket is 0600, the listener does not keep the process
+ * alive, and its files go when it closes or the process ends, also by a signal; a socket that a replacement process for
+ * the same session published at the path since stays. `orphaned()`: the path is gone (a process that replaced this one
+ * has ended), so the caller may serve it again.
  */
 export function listenPrivately(socketPath: string, onConnection: (connection: net.Socket) => void):
   { close(): void; listening: Promise<void>; orphaned(): boolean } {
   privateDirectory(path.dirname(socketPath));
-  rmSync(socketPath, { force: true });
-  // A replacement process for the same session removes this socket file and binds its own at the same path. Closing a
-  // listener unlinks its path whatever file is there now (libuv does), so this server closes its listener only while
-  // the path still holds the socket it created; otherwise the listener, unreachable and unref'd, ends with the process.
-  let own: SocketFile | undefined;
+  const socket = serveSocket(socketPath);
   let closed = false;
-  let forget: (() => void) | undefined;
-  const stillOwn = () => {
-    try {
-      const file = lstatSync(socketPath);
-      return own !== undefined && file.dev === own.dev && file.ino === own.ino;
-    } catch { return false; }
-  };
+  let up = false;
   let listened!: () => void;
   const listening = new Promise<void>(resolve => { listened = resolve; });
   const server = net.createServer(onConnection);
-  server.on("error", () => undefined);
-  server.listen(socketPath, () => {
-    try { chmodSync(socketPath, 0o600); } catch { /* the directory is private anyway */ }
-    try { const { dev, ino } = lstatSync(socketPath); own = { dev, ino }; } catch { /* already replaced */ }
+  server.on("error", () => { if (!up) socket.withdraw(); });
+  server.listen(socket.bindPath, () => {
+    up = true;
+    if (closed) server.close();
+    else socket.publish();
     listened();
-    if (closed) { if (stillOwn()) server.close(); } else if (own) forget = removeOnExit(socketPath, own);
   });
   server.unref();
   return {
     listening,
-    orphaned() {
-      if (closed || own === undefined) return false;
-      try { lstatSync(socketPath); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
-    },
+    orphaned: () => !closed && socket.gone(),
     close() {
+      if (closed) return;
       closed = true;
-      forget?.();
-      if (stillOwn()) server.close();
+      socket.withdraw();
+      // Closing unlinks the name the listener bound, its own: the path is withdrawn above, and only if still its socket.
+      if (up) server.close();
     },
   };
 }

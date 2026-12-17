@@ -245,14 +245,16 @@ only ask it; the session key never leaves it, and it alone tells the server. Out
 `join`, or when the MCP process does not answer within 10 seconds, the hooks do nothing and the turn ends as it would
 without Hivemind. Cursor keeps [its own stop hook](#cursor).
 
-The MCP process removes its sockets in that folder (this one, Cursor's idle socket and
-[the prompt hook's](#claude-codes-prompt-hook)) when it ends: when its client closes it, when it exits, and when
-SIGHUP, SIGINT or SIGTERM ends it (the processes of a tmux session that is killed get SIGHUP; the process is still
-killed by that signal afterwards). A socket that a newer MCP process of the same session bound at the path stays.
-Only a process killed outright (SIGKILL, a crash) cannot remove its own, so every MCP process that starts in a
-Hivemind session removes, in the background, the folder's sockets whose process is gone: Hivemind's socket files
-there that are at least a minute old and refuse a connection. A socket whose process still runs takes the connection,
-even while that process is busy, and stays.
+The MCP process binds each of its sockets in that folder (this one, Cursor's idle socket and
+[the prompt hook's](#claude-codes-prompt-hook)) under a name of its own that carries its pid,
+`<socket>.<pid>.<random>`, and then publishes it at the socket's path, as a second name of the same file. It removes
+both when it ends: when its client closes it, when it exits or ends on its own, and when SIGHUP, SIGINT or SIGTERM ends
+it (the processes of a tmux session that is killed get SIGHUP; the process is still killed by that signal afterwards,
+unless it handles that signal itself). A socket that a newer MCP process of the same session published at the path
+stays. Only a process killed outright (SIGKILL, a crash) cannot remove its own, so every MCP process that starts in a
+Hivemind session removes, in the background, the folder's sockets whose process has ended, by the pid in their own
+names. Whether a socket takes a connection proves nothing (macOS refuses one to a listener whose queue is full), so a
+socket whose process still runs stays, and so does one without such a name (bound by an older Hivemind).
 
 ### Claude Code: the Stop hook
 
