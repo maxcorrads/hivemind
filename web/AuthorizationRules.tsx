@@ -240,7 +240,8 @@ export function AuthorizationRulesSheet({ project, prefill, onClose }: { project
             </>}
             <p className="help-p">Brain approves: a worker asks the brain that assigned its task, which approves or denies in your place,
               in the task's thread. It comes to you, in Needs you, if that brain does not answer
-              within {BRAIN_APPROVAL_TIMEOUT_MS / 60_000} minutes or is offline. A brain's own requests always come to you.</p>
+              within {BRAIN_APPROVAL_TIMEOUT_MS / 60_000} minutes or is offline. A brain's own request goes to another brain of
+              the project that is online, never back to the brain asking, and to you when there is none.</p>
             <p className="help-p">Agents find these rules in their standing orders, and each task assignment carries the rules in force
               when it was sent. Rules are instructions with an audit trail, not a sandbox: what an agent runs in its terminal is limited
               only by its CLI's own permissions.</p>

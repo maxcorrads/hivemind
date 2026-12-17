@@ -113,24 +113,25 @@ export const UPLOAD_REUSE_MS = 12 * 3_600_000;
 const MINUTES = BRAIN_APPROVAL_TIMEOUT_MS / 60_000;
 
 /**
- * What became of a request the rules leave to the brain that assigned the task (docs/authorization-rules.md): it
- * waits for that brain (Human may still decide it first), it escalated to Human and why, or that brain decided it, with
- * its reason.
+ * What became of a request the rules leave to a brain (docs/authorization-rules.md): the brain that assigned the task,
+ * or for a brain's own request another brain of the project. It waits for that brain (Human may still decide it
+ * first), it escalated to Human and why, or that brain decided it, with its reason.
  */
 function ApproverNote({ set }: { set: QuestionSetView }) {
   const approver = set.approver;
   if (!approver || set.status === "closed") return null;
+  const who = approver.peer ? "another brain of this project" : "the brain that assigned this task";
   if (approver.decided) return <p className="card-meta question-approver">
-    Decided by <bdi>{approver.name}</bdi>, the brain that assigned this task.
+    Decided by <bdi>{approver.name}</bdi>, {who}.
     {approver.decided.reason !== undefined && <> Reason: <bdi>{approver.decided.reason}</bdi></>}
   </p>;
   if (set.status !== "open") return null;
   if (approver.escalated) return <p className="card-meta question-approver" role="status">
-    The rules leave this to <bdi>{approver.name}</bdi>, the brain that assigned this task, but it {approver.escalated.reason === "offline"
+    The rules leave this to <bdi>{approver.name}</bdi>, {who}, but it {approver.escalated.reason === "offline"
       ? "was offline" : `did not answer within ${MINUTES} minutes`}: the decision is yours.
   </p>;
   return <p className="card-meta question-approver">
-    The rules leave this to <bdi>{approver.name}</bdi>, the brain that assigned this task. It comes to you if that brain does
+    The rules leave this to <bdi>{approver.name}</bdi>, {who}. It comes to you if that brain does
     not answer within {MINUTES} minutes or goes offline; you can also decide it now.
   </p>;
 }

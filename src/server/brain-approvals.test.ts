@@ -76,7 +76,7 @@ test("a worker's request for a Brain approves action goes to the brain that assi
   assert.deepEqual(f.ask(push, { requestId: "push-1" }), { ...asked, duplicate: true });
 });
 
-test("who decides follows the rules: Ask me wins, approver names a custom rule's brain or Human, and a brain's own requests go to Human", t => {
+test("who decides follows the rules: Ask me wins, approver names a custom rule's brain or Human, and a brain alone asks Human", t => {
   const f = fixture(t);
   const route = (authorization: Record<string, unknown>) => {
     const asked = f.ask(authorization);
@@ -115,12 +115,15 @@ test("who decides follows the rules: Ask me wins, approver names a custom rule's
   assert.throws(() => f.ask({ action: "merge_pull_request", request: "Merge it", approver: "brain" }),
     { status: 400, message: /The rules leave "merge a pull request" to Human \(Ask me\)/ });
 
-  // The brain's own request in its task's thread goes to Human, and cannot be sent to a brain.
+  // The brain's own request in its task's thread goes to Human when no other brain of the project is online, and says so.
   const own = f.hive.questions.ask(f.agent(f.brain.agent.id), { authorization: push, channel: f.task.channelId, threadId: f.task.id });
   assert.equal(own.approver, "Human");
-  assert.deepEqual(f.hive.messageQueries.getMessageById(own.id).recipientIds, ["human"]);
-  assert.throws(() => f.hive.questions.ask(f.agent(f.brain.agent.id), { authorization: { ...push, approver: "brain" } }),
-    { status: 400, message: /A brain's own authorization requests go to Human/ });
+  const ownMessage = f.hive.messageQueries.getMessageById(own.id);
+  assert.deepEqual(ownMessage.recipientIds, ["human"]);
+  assert.equal(ownMessage.body.split("\n")[0], "Authorization request for Human (no other brain of this project is online)");
+  assert.deepEqual([ownMessage.questionSet!.approver, ownMessage.questionSet!.ruleState], [undefined, { revision: 3, decision: "brain" }]);
+  assert.ok(f.openForHuman().includes(own.id));
+  assert.equal(f.hive.questions.ask(f.agent(f.brain.agent.id), { authorization: { ...push, approver: "brain" } }).approver, "Human");
 });
 
 test("approver brain needs a rule that leaves something to the brain, and a task a brain assigned", t => {
@@ -365,4 +368,93 @@ test("a worker's request is bound to the contract it was asked under: a revision
   const again = f.ask({ ...push, request: "Push the CSV importer branch" });
   const set = f.hive.messageQueries.getMessageById(again.id).questionSet!;
   assert.deepEqual([set.status, set.contractVersion, again.approver], ["open", 2, f.brain.agent.name]);
+});
+
+test("a brain's own request under Brain approves goes to another online brain of the project, never back to the brain asking (#542)", async t => {
+  const f = fixture(t, [...RULES, { action: "open_pull_request", decision: "allow" }]);
+  const atlas = f.brain.agent, vega = f.hive.identity.join({ role: "brain" }).agent;
+  const brains = f.hive.channels.getChannel("brains", f.project.id), general = f.hive.channels.getChannel("general", f.project.id);
+  markInboxRead(f.hive);
+  const ask = (authorization: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    f.hive.questions.ask(f.agent(atlas.id), { authorization, ...extra });
+  const draft = { action: "push_branch", request: "Push the importer branch and open it as a draft pull request" } as const;
+
+  // Asked in its DM with Human, which Vega cannot read: posted in #brains, addressed to Vega, who decides it there.
+  const asked = ask(draft, { requestId: "own-1" });
+  assert.deepEqual([asked.approver, asked.channelId, asked.rootId], [vega.name, brains.id, asked.id]);
+  const message = f.hive.messageQueries.getMessageById(asked.id);
+  assert.deepEqual(message.recipientIds, [vega.id], "it wakes Vega, not Human");
+  assert.equal(message.body.split("\n")[0], `Authorization request for ${vega.name}, another brain of this project`);
+  assert.deepEqual(message.questionSet!.approver, { id: vega.id, name: vega.name, peer: true });
+  assert.deepEqual(message.questionSet!.ruleState, { revision: 1, decision: "brain" });
+  assert.ok(!f.openForHuman().includes(asked.id), "not Human's");
+  assert.ok(!f.notices().some(notice => notice.id === `question:${asked.id}`));
+  assert.deepEqual(ask(draft, { requestId: "own-1" }), { ...asked, duplicate: true }, "a retry answers the same request");
+  const mail = (await f.wait(vega.id)).mail!.find(item => item.messageId === asked.id)!;
+  assert.deepEqual(mail.authorizationRequest, draft, "no task contract: the request is the brain's own");
+  // Never the brain asking.
+  assert.throws(() => f.hive.questions.decide(f.agent(atlas.id), asked.id, { decision: "approve" }), { status: 403, message: /not yours to decide/ });
+  const decided = f.hive.questions.decide(f.agent(vega.id), asked.id, { decision: "approve", reason: "The branch is the importer's" });
+  const answer = f.hive.messageQueries.getMessageById(decided.id);
+  assert.deepEqual([answer.authorId, answer.channelId, answer.threadId, answer.recipientIds], [vega.id, brains.id, asked.id, [atlas.id]]);
+  assert.equal(answer.body.split("\n")[0], `${vega.name} approved authorization request #${asked.seq}`);
+  const received = (await f.wait(atlas.id)).mail!.find(item => item.messageId === answer.id)!;
+  assert.deepEqual(received.questionAnswer!.authorization, { ...draft, decision: "approved", reason: "The branch is the importer's" });
+  assert.deepEqual(f.hive.messageQueries.getMessageById(asked.id).questionSet!.approver,
+    { id: vega.id, name: vega.name, peer: true, decided: { reason: "The branch is the importer's" } });
+
+  // Asked where Vega reads (#general, #brains), it stays there.
+  for (const channel of [general, brains]) {
+    const here = ask({ ...push, request: `Push from ${channel.name}` }, { channel: channel.id });
+    assert.deepEqual([here.approver, here.channelId], [vega.name, channel.id], channel.name);
+  }
+  // In its task's thread, a DM with its worker Vega cannot read: in #brains too, where Vega decides it.
+  const inTask = ask({ ...push, request: "Push the task's branch" }, { channel: f.task.channelId, threadId: f.task.id });
+  assert.deepEqual([inTask.approver, inTask.channelId, inTask.rootId], [vega.name, brains.id, inTask.id]);
+  // A custom rule set to Brain approves covers a brain's request too, named as a worker names it.
+  const flaky = f.hive.messageQueries.getMessageById(ask({ action: "other", request: "Rerun the importer's CI job", approver: "brain",
+    rule: { text: "Rerun a flaky CI job", revision: 1 } }).id);
+  assert.deepEqual([flaky.recipientIds, flaky.questionSet!.authorization!.rule], [[vega.id], "Rerun a flaky CI job"]);
+  assert.equal(flaky.body.split("\n")[1], 'Under the custom rule set to Brain approves: "Rerun a flaky CI job"');
+  // What a rule does not leave to a brain goes to Human, as before: Ask me, Allowed (asked anyway), no rule.
+  for (const action of ["merge_pull_request", "open_pull_request", "deploy_non_production"] as const) {
+    const human = ask({ action, request: `${action} for the importer` });
+    assert.deepEqual([human.approver, f.hive.messageQueries.getMessageById(human.id).recipientIds], ["Human", ["human"]], action);
+  }
+  assert.throws(() => ask({ action: "deploy_non_production", request: "Deploy the importer", approver: "brain" }),
+    { status: 400, message: /^Only a custom rule leaves "deploy to a non-production environment" to another brain: / });
+
+  // Vega goes offline: every request still with it goes to Human, and a new one has no other brain to go to.
+  const waiting = ask({ ...push, request: "Push the docs branch" });
+  f.hive.identity.setOffline(vega.id);
+  assert.equal(f.hive.questions.escalate(), 5, "the four asked where Vega reads or in #brains, and this one");
+  assert.deepEqual(f.hive.messageQueries.getMessageById(waiting.id).questionSet!.approver!.escalated!.reason, "offline");
+  assert.ok(f.openForHuman().includes(waiting.id));
+  assert.match(f.notices().find(entry => entry.id === `question:${waiting.id}`)!.body, new RegExp(`^${vega.name} is offline · `));
+  const alone = ask({ ...push, request: "Push the fixtures branch" });
+  assert.deepEqual([alone.approver, alone.channelId], ["Human", f.hive.channels.openDm(f.agent(atlas.id), "Human").id]);
+  assert.equal(f.hive.messageQueries.getMessageById(alone.id).body.split("\n")[0],
+    "Authorization request for Human (no other brain of this project is online)");
+});
+
+test("the brain chosen for another brain's request reads the conversation it is asked in, then is the one heard from last", t => {
+  const f = fixture(t);
+  const atlas = f.brain.agent;
+  const vega = f.hive.identity.join({ role: "brain" }).agent, orion = f.hive.identity.join({ role: "brain" }).agent;
+  const removed = f.hive.identity.join({ role: "brain" }).agent;
+  f.hive.identity.removeAgent(f.human, removed.name);
+  const seen = (id: string, at: number) => updateRows(f.hive, "agents", { last_seen_at: at }, { id });
+  seen(vega.id, Date.now() - 60_000); seen(orion.id, Date.now());
+  // Even marked online and heard from last, a removed brain never decides.
+  updateRows(f.hive, "agents", { online: 1, last_seen_at: Date.now() + 60_000 }, { id: removed.id });
+  const room = f.hive.channels.createChannel(f.agent(atlas.id), { name: "release", type: "private", memberNames: [vega.name] });
+  const ask = (request: string, extra: Record<string, unknown> = {}) =>
+    f.hive.questions.ask(f.agent(atlas.id), { authorization: { ...push, request }, ...extra });
+  // Only Vega reads the release channel: Vega decides, there, though Orion was heard from since.
+  assert.deepEqual([ask("Push the release branch", { channel: room.id }).approver, ask("Push it again", { channel: room.id }).channelId],
+    [vega.name, room.id]);
+  // Both read #brains: the one heard from last.
+  assert.equal(ask("Push the importer branch").approver, orion.name);
+  seen(vega.id, Date.now() + 1_000);
+  assert.equal(ask("Push the docs branch").approver, vega.name);
 });

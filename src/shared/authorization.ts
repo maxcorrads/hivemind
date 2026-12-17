@@ -2,8 +2,9 @@ import { z } from "zod";
 import type { Question, QuestionChoice } from "./questions.ts";
 
 /**
- * Per-project authorization rules (docs/authorization-rules.md): what agents may do without asking Human, and what the
- * brain that assigned a task may authorize in Human's place. Nothing is allowed by default; Human adds rules in the
+ * Per-project authorization rules (docs/authorization-rules.md): what agents may do without asking Human, and what a
+ * brain may authorize in Human's place: the brain that assigned a worker's task, or for a brain's own request another
+ * brain of the project. Nothing is allowed by default; Human adds rules in the
  * project's settings. Rules are instructions in the standing orders and task assignments, and decisions are recorded
  * on the thread and the task timeline: Hivemind cannot enforce what an agent runs in its own terminal.
  */
@@ -18,7 +19,8 @@ export const AUTHORIZATION_REQUEST_ACTIONS = [...AUTHORIZATION_ACTIONS, "other"]
 export type AuthorizationRequestAction = (typeof AUTHORIZATION_REQUEST_ACTIONS)[number];
 /**
  * `allow`: the agent goes ahead without asking. `brain`: a worker asks the brain that assigned its task, which approves
- * or denies in Human's place (Human decides when that brain does not answer in time or is offline). `ask`: it asks
+ * or denies in Human's place (Human decides when that brain does not answer in time or is offline); a brain's own
+ * request goes the same way to another online brain of the project, or to Human when there is none. `ask`: it asks
  * Human every time, as for an action no rule covers.
  */
 export const AUTHORIZATION_DECISIONS = ["allow", "brain", "ask"] as const;
@@ -30,8 +32,9 @@ export const AUTHORIZATION_DECISION_LABELS: Record<AuthorizationDecision, string
   ask: "Ask me",
 };
 /**
- * How long the brain that assigned a task has to decide a request the rules leave to it. After that, or as soon as
- * it is offline, the request escalates to Human, in Needs you.
+ * How long the brain a request is left to (the one that assigned the task, or another brain of the project for a
+ * brain's own request) has to decide it. After that, or as soon as it is offline, the request escalates to Human, in
+ * Needs you.
  */
 export const BRAIN_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 /** Why a request the rules leave to a brain went to Human: the brain did not answer in time, or it was offline. */
@@ -139,18 +142,21 @@ export const authorizationRequestSchema = z.object({
   request: oneLine(AUTHORIZATION_LIMITS.request),
 }).strict();
 /**
- * A request as stored and shown: the marker, and for a worker's request sent to the brain under a custom rule set to
- * Brain approves (approver "brain" with `rule`), that rule's text as Human wrote it, so whoever decides reads it.
+ * A request as stored and shown: the marker, and for a request asked under a custom rule set to Brain approves
+ * (approver "brain" with `rule`), that rule's text as Human wrote it, so whoever decides reads it.
  */
 export type AuthorizationRequest = z.infer<typeof authorizationRequestSchema> & { rule?: string };
 /** The decision on a request: an option, or `other` when Human answered in words instead (a brain never does). */
 export type AuthorizationOutcome = "approved" | "denied" | "other";
 
-/** Who decides a request: Human, or the brain that assigned the asking worker's task. */
+/**
+ * Who decides a request: Human, or a brain: the one that assigned the asking worker's task, or for a brain's own
+ * request another brain of the project.
+ */
 export type AuthorizationApproverRole = "brain" | "human";
 /**
- * The custom rule a worker's request relies on to go to the brain (approver "brain"): its text, as the orders or the
- * task's `taskEvent.authorization` give it, and the revision of the rules it was read in.
+ * The custom rule a request relies on to go to a brain (approver "brain"): its text, as the orders or the task's
+ * `taskEvent.authorization` give it, and the revision of the rules it was read in.
  */
 export const authorizationRuleReferenceSchema = z.object({
   text: oneLine(AUTHORIZATION_LIMITS.text),
@@ -160,8 +166,8 @@ export type AuthorizationRuleReference = z.infer<typeof authorizationRuleReferen
 
 /**
  * What an agent passes to `ask_human` as `authorization`: the request, and optionally who it is for. Without
- * `approver` the action's own rule decides (authorizationRoute); a worker names `brain`, with the custom rule set to
- * Brain approves that covers the action (`rule`), when the action's own rule does not leave it to the brain, and
+ * `approver` the action's own rule decides (authorizationRoute); an agent names `brain`, with the custom rule set to
+ * Brain approves that covers the action (`rule`), when the action's own rule does not leave it to a brain, and
  * `human` when an "Ask me" custom rule also covers it.
  */
 export const authorizationAskSchema = authorizationRequestSchema.extend({
@@ -170,21 +176,21 @@ export const authorizationAskSchema = authorizationRequestSchema.extend({
 }).strict().refine(input => input.rule === undefined || input.approver === "brain",
   { message: 'rule names the custom rule a request for the brain relies on: pass it with approver "brain"', path: ["rule"] });
 
-/** Who decides a worker's request, or why it cannot go where the worker asked (`status` is the HTTP refusal). */
+/** Who decides a request, or why it cannot go where the agent asked (`status` is the HTTP refusal). */
 export type AuthorizationRoute = { approver: "human" } | { approver: "brain"; rule?: string } | { refused: string; status: 400 | 409 };
 
 /**
- * Who decides a worker's request under `current`, the project's rules as they are now. Without `wanted`, the action's
- * own rule: "Brain approves" sends it to the brain, anything else (no rule included) to Human. `human` always goes to
- * Human. `brain` is refused when the action's own rule is "Ask me" (it wins). Otherwise it needs the action's own rule
- * set to Brain approves, or `reference`: a custom rule set to Brain approves, named by its text, in the current
- * revision. A reference to rules since changed is refused (409), so a worker with stale orders rereads them; one to a
- * rule that is gone, or not Brain approves, is refused (400). Whether the custom rule covers the action is the deciding
- * brain's call: it reads the rule with the request. Only for a worker asking in the thread of a task a brain assigned
- * it: everything else goes to Human (QuestionService).
+ * Who decides a request under `current`, the project's rules as they are now. Without `wanted`, the action's own rule:
+ * "Brain approves" sends it to a brain, anything else (no rule included) to Human. `human` always goes to Human.
+ * `brain` is refused when the action's own rule is "Ask me" (it wins). Otherwise it needs the action's own rule set to
+ * Brain approves, or `reference`: a custom rule set to Brain approves, named by its text, in the current revision. A
+ * reference to rules since changed is refused (409), so an agent with stale orders rereads them; one to a rule that is
+ * gone, or not Brain approves, is refused (400). Whether the custom rule covers the action is the deciding brain's
+ * call: it reads the rule with the request. `decider` names that brain in a refusal: the assigning brain for a
+ * worker's request, another brain for a brain's own. Which brain decides, if any can, is QuestionService's.
  */
 export function authorizationRoute(current: AuthorizationSnapshot, action: AuthorizationRequestAction,
-  wanted?: AuthorizationApproverRole, reference?: AuthorizationRuleReference): AuthorizationRoute {
+  wanted?: AuthorizationApproverRole, reference?: AuthorizationRuleReference, decider = "the assigning brain"): AuthorizationRoute {
   if (wanted === "human") return { approver: "human" };
   const own = action === "other" ? undefined : current.rules.find(rule => rule.action === action);
   if (wanted === undefined) return { approver: own?.decision === "brain" ? "brain" : "human" };
@@ -201,11 +207,11 @@ export function authorizationRoute(current: AuthorizationSnapshot, action: Autho
   }
   if (own?.decision === "brain") return { approver: "brain" };
   return { status: 400, refused: current.rules.some(rule => rule.action === "custom" && rule.decision === "brain")
-    ? `Only a custom rule leaves "${label}" to the assigning brain: name the one set to Brain approves that covers it as rule {text, revision}, as your orders give it`
-    : `No rule leaves "${label}" to the assigning brain: ask without approver, or with approver "human"` };
+    ? `Only a custom rule leaves "${label}" to ${decider}: name the one set to Brain approves that covers it as rule {text, revision}, as your orders give it`
+    : `No rule leaves "${label}" to ${decider}: ask without approver, or with approver "human"` };
 }
 
-/** The brain's decision on a request the rules leave to it (MCP `decide_authorization`): approve or deny, with a reason. */
+/** A brain's decision on a request the rules leave to it (MCP `decide_authorization`): approve or deny, with a reason. */
 export const decideAuthorizationSchema = z.object({
   decision: z.enum(["approve", "deny"]),
   reason: oneLine(AUTHORIZATION_LIMITS.request).optional(),
