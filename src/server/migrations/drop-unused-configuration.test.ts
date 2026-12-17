@@ -95,7 +95,8 @@ test("the upgrade keeps what was read, drops the removed tables and columns, and
   const db = new DatabaseSync(home.file);
   t.after(() => { if (db.isOpen) db.close(); });
   const lifecycle = listRows(db, "agent_lifecycle_events");
-  assert.deepEqual(applyMigrations(db).map(migration => migration.name), ["drop_unused_configuration", "hot_query_indexes", "question_sets_escalated"]);
+  assert.deepEqual(applyMigrations(db).map(migration => migration.name), ["drop_unused_configuration", "hot_query_indexes", "question_sets_escalated",
+    "read_floors"]);
   assert.equal(schemaVersion(db), LATEST_VERSION);
 
   assert.equal(hasTable(db, "reads"), false);

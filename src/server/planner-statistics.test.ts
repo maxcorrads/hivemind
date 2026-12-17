@@ -155,10 +155,10 @@ for (const messages of ["as a large hive has them", "none"] as const) {
     // The launch sweep searches the state index instead of reading every launch request (in request order, as before).
     assert.deepEqual(sweepExpired.map(sql => queryPlan(hive, sql)), [
       "SEARCH launch_requests USING INDEX idx_launch_requests_state (state=?)\nUSE TEMP B-TREE FOR ORDER BY"]);
-    // Unread counts per channel come from the covering index alone.
-    const unreadCounts = [...plans].filter(([sql]) => /COUNT\(\*\) AS (?:n|unread)\b/.test(sql) && /GROUP BY (?:m\.channel_id|c\.id)\b/.test(sql));
+    // Unread counts per channel come from the covering index alone, each channel from its read floor (#538).
+    const unreadCounts = [...plans].filter(([sql]) => /\) AS walk\b/.test(sql));
     assert.ok(unreadCounts.length > 0, "the snapshot counts unread messages");
-    for (const [, plan] of unreadCounts) assert.match(plan, /USING COVERING INDEX idx_messages_unread_cover \(channel_id=\?\)/);
+    for (const [, plan] of unreadCounts) assert.match(plan, /USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)/);
 
     const scans = [...plans].flatMap(([sql, plan]) => {
       const large = largeTableNames(sql);

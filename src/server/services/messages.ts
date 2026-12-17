@@ -191,7 +191,8 @@ export class MessageService implements MessagePoster {
   /**
    * Move only a task root and its thread, leaving unrelated messages in the old channel. Their unread messages move
    * between the two channels' counts without a new message, so this moves the read revision (see
-   * `ReadState.unreadSummary`).
+   * `ReadState.unreadSummary`); a trigger also moves the read floors' revision, since a moved message may land below
+   * the new channel's floor (migration 76).
    */
   moveTaskThread(taskId: string, fromChannelId: string, toChannelId: string): void {
     const moved = this.db.prepare("UPDATE messages SET channel_id=? WHERE channel_id=? AND (id=? OR thread_id=?)")
