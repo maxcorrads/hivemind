@@ -639,7 +639,7 @@
   "type": "table",
   "name": "ui_read_revision",
   "tbl": "ui_read_revision",
-  "sql": "CREATE TABLE ui_read_revision ( singleton INTEGER PRIMARY KEY CHECK(singleton = 1), revision INTEGER NOT NULL DEFAULT 0 )"
+  "sql": "CREATE TABLE ui_read_revision ( singleton INTEGER PRIMARY KEY CHECK(singleton = 1), revision INTEGER NOT NULL DEFAULT 0 , floor_revision INTEGER NOT NULL DEFAULT 0)"
  },
  {
   "type": "table",
@@ -787,6 +787,12 @@
  },
  {
   "type": "trigger",
+  "name": "ui_read_floor_message_move",
+  "tbl": "messages",
+  "sql": "CREATE TRIGGER ui_read_floor_message_move AFTER UPDATE OF channel_id ON messages WHEN OLD.channel_id IS NOT NEW.channel_id BEGIN UPDATE ui_read_revision SET revision = revision + 1, floor_revision = floor_revision + 1 WHERE singleton = 1; END"
+ },
+ {
+  "type": "trigger",
   "name": "ui_read_jobs_settlement",
   "tbl": "jobs",
   "sql": "CREATE TRIGGER ui_read_jobs_settlement AFTER UPDATE OF state ON jobs WHEN (OLD.state IN ('done', 'cancelled')) IS NOT (NEW.state IN ('done', 'cancelled')) BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
@@ -795,7 +801,7 @@
   "type": "trigger",
   "name": "ui_read_message_reads_delete",
   "tbl": "message_reads",
-  "sql": "CREATE TRIGGER ui_read_message_reads_delete AFTER DELETE ON message_reads BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
+  "sql": "CREATE TRIGGER ui_read_message_reads_delete AFTER DELETE ON message_reads BEGIN UPDATE ui_read_revision SET revision = revision + 1, floor_revision = floor_revision + 1 WHERE singleton = 1; END"
  },
  {
   "type": "trigger",
