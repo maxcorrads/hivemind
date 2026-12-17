@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ACTIVITY_ACTION_GRACE_MS, ACTIVITY_ACTIVE_PUBLISH_MS, ACTIVITY_STALL_MS, ACTIVITY_TURN_END_STALL_MS, ACTIVITY_WAIT_GRACE_MS } from "../../shared/agent-activity.ts";
+import { ACTIVITY_ACTION_GRACE_MS, ACTIVITY_ACTIVE_PUBLISH_MS, ACTIVITY_SCREEN_IDLE_GAP_MS, ACTIVITY_STALL_MS, ACTIVITY_TURN_END_STALL_MS,
+  ACTIVITY_WAIT_GRACE_MS } from "../../shared/agent-activity.ts";
 import type { RecordAgentLifecycleEvent } from './agent-lifecycle-log.ts';
 import { PRESENCE_IDLE_MS, type Agent } from "../../shared/types.ts";
 import { AgentActivityService } from "./agent-activity.ts";
@@ -394,6 +395,123 @@ test("#463: a turn that ends after the fallback already stalled the agent is tak
   f.heartbeat(ended + ACTIVITY_TURN_END_STALL_MS);
   const stall = f.activity.stall(f.agent, ended + ACTIVITY_TURN_END_STALL_MS);
   assert.deepEqual([stall?.turnEnded, stall?.since], [true, ended], "the same stall, now a finished turn's");
+});
+
+test("#534: reads of the CLI at its composer confirm a finished turn its CLI did not report, at a read a minute after the first and the mail", () => {
+  const f = fixture();
+  const at = (ms: number) => { f.heartbeat(START + ms); return START + ms; };
+  const idle = (ms: number) => f.activity.screenChecked(f.agent.id, "clear", undefined, at(ms), "session-1", true);
+  f.activity.action(f.agent.id, START);
+  f.queue(1, START + 1_000);
+  // Codex ran no notify: its turn ended in an error. Three minutes on, the broker reads its CLI waiting at its composer.
+  idle(180_000);
+  // One read is no proof: someone may have started a turn in the session right after it. Nothing a minute later.
+  assert.equal(f.activity.stall(f.agent, at(180_000 + ACTIVITY_TURN_END_STALL_MS)), null);
+  assert.equal(f.activity.stall(f.agent, at(299_999)), null);
+  // The next read, two minutes later, finds it there still: its turn ended, confirmed at this read.
+  idle(299_999);
+  assert.deepEqual(f.activity.stall(f.agent, at(299_999)), { since: START + 299_999, queued: 1, quietSince: START + 1_000, turnEnded: true });
+  // A later read of a running turn takes nothing back: the stall stays a finished turn's, from the same start.
+  f.activity.screenChecked(f.agent.id, "clear", undefined, at(420_000), "session-1", false);
+  assert.deepEqual([f.activity.stall(f.agent, at(420_001))?.since, f.activity.stall(f.agent, at(420_001))?.turnEnded],
+    [START + 299_999, true]);
+  // Anything the agent does takes it back, as a reported turn's end.
+  f.activity.action(f.agent.id, at(430_000));
+  assert.equal(f.activity.stall(f.agent, at(430_000 + ACTIVITY_TURN_END_STALL_MS)), null);
+});
+
+test("#534: a read of anything else between them, a gap, or reads from before the progress or the mail confirm nothing", () => {
+  const idle = (f: ReturnType<typeof fixture>, at: number, value = true) => {
+    f.heartbeat(at);
+    f.activity.screenChecked(f.agent.id, value ? "clear" : "unknown", undefined, at, "session-1", value);
+  };
+  const turnEnded = (f: ReturnType<typeof fixture>, at: number) => { f.heartbeat(at); return f.activity.stall(f.agent, at)?.turnEnded; };
+  // Someone starts a turn in the session right after the first read: the next read finds it running (or cannot read the
+  // screen, copy mode). The run is over; only today's five minutes stall the agent.
+  for (const between of [false, true]) {
+    const f = fixture();
+    f.activity.action(f.agent.id, START);
+    f.queue(1, START + 1_000);
+    idle(f, START + 180_000);
+    if (between) f.activity.screenChecked(f.agent.id, "clear", undefined, START + 240_000, "session-1", false);
+    else idle(f, START + 240_000, false);
+    idle(f, START + 290_000);
+    assert.equal(turnEnded(f, START + 290_000), undefined, "a new run, not confirmed yet");
+    assert.equal(turnEnded(f, START + 1_000 + ACTIVITY_STALL_MS), false, "the fallback holds it, not a turn's end");
+    idle(f, START + 290_000 + ACTIVITY_TURN_END_STALL_MS);
+    assert.equal(turnEnded(f, START + 290_000 + ACTIVITY_TURN_END_STALL_MS), true, "the new run, confirmed a minute on");
+  }
+  // Reads too far apart make no run: what the screen showed in between was not seen.
+  {
+    const f = fixture();
+    f.activity.action(f.agent.id, START);
+    f.queue(1, START + 1_000);
+    idle(f, START + 180_000);
+    idle(f, START + 180_001 + ACTIVITY_SCREEN_IDLE_GAP_MS);
+    assert.equal(turnEnded(f, START + 180_001 + ACTIVITY_SCREEN_IDLE_GAP_MS), false);
+    idle(f, START + 180_001 + ACTIVITY_SCREEN_IDLE_GAP_MS + ACTIVITY_TURN_END_STALL_MS);
+    assert.equal(turnEnded(f, START + 180_001 + ACTIVITY_SCREEN_IDLE_GAP_MS + ACTIVITY_TURN_END_STALL_MS), true);
+  }
+  // The reads confirm a turn's end for the mail that waited then. Mail that comes after the last read waits for a read a
+  // minute after it, never for the clock on an old one; and once that mail is gone, newer mail waits for a read too.
+  {
+    const f = fixture();
+    f.activity.action(f.agent.id, START);
+    idle(f, START + 180_000);
+    idle(f, START + 300_000);
+    f.queue(1, START + 320_000);
+    assert.equal(turnEnded(f, START + 320_000 + ACTIVITY_TURN_END_STALL_MS), undefined, "no read since the mail");
+    idle(f, START + 360_000);
+    assert.equal(turnEnded(f, START + 360_000), undefined, "a read less than a minute after the mail");
+    idle(f, START + 420_000);
+    assert.equal(turnEnded(f, START + 420_000), true);
+    f.queue(0, START + 430_000);
+    f.queue(1, START + 440_000);
+    assert.equal(turnEnded(f, START + 440_000 + ACTIVITY_TURN_END_STALL_MS), undefined, "another mail: not confirmed for it yet");
+    idle(f, START + 540_000);
+    assert.equal(turnEnded(f, START + 540_000), true);
+  }
+  // A read from before the agent's last progress, or one that is no idle composer (the CLI exited), says nothing.
+  {
+    const f = fixture();
+    f.queue(1, START);
+    f.activity.screenChecked(f.agent.id, "clear", undefined, START + 1_000, "session-1", true);
+    f.activity.action(f.agent.id, START + 2_000);
+    f.activity.screenChecked(f.agent.id, "clear", undefined, START + 1_500, "session-1", true);
+    idle(f, START + 2_000 + ACTIVITY_TURN_END_STALL_MS);
+    assert.equal(turnEnded(f, START + 2_000 + ACTIVITY_TURN_END_STALL_MS), undefined, "the first read since the progress");
+    f.activity.screenChecked(f.agent.id, "clear", undefined, START + 2_000 + 2 * ACTIVITY_TURN_END_STALL_MS, "session-1", false);
+    idle(f, START + 2_000 + 3 * ACTIVITY_TURN_END_STALL_MS);
+    assert.equal(turnEnded(f, START + 2_000 + 3 * ACTIVITY_TURN_END_STALL_MS), undefined);
+  }
+  // A join with another session key: the reads so far were of the old session.
+  {
+    const f = fixture();
+    f.activity.action(f.agent.id, START);
+    f.queue(1, START + 1_000);
+    idle(f, START + 180_000);
+    f.activity.joined(f.agent.id, true, START + 200_000);
+    idle(f, START + 300_000);
+    assert.equal(turnEnded(f, START + 300_000), undefined, "a new run for the new session");
+  }
+});
+
+test("#534: a read of a running turn never takes back a turn's end its CLI reported (a busy word may be the conversation's own)", () => {
+  const f = fixture();
+  f.activity.action(f.agent.id, START);
+  f.queue(1, START + 500);
+  f.activity.turnEnded(f.agent.id, START + 1_000);
+  // Codex's answer says "press Esc to interrupt the command" above its idle composer: the broker reads a busy word.
+  f.activity.screenChecked(f.agent.id, "clear", undefined, START + 30_000, "session-1", false);
+  f.heartbeat(START + 1_000 + ACTIVITY_TURN_END_STALL_MS);
+  assert.deepEqual(f.activity.stall(f.agent, START + 1_000 + ACTIVITY_TURN_END_STALL_MS),
+    { since: START + 1_000 + ACTIVITY_TURN_END_STALL_MS, queued: 1, quietSince: START + 500, turnEnded: true });
+  for (const read of [START + 120_000, START + 240_000]) {
+    f.activity.screenChecked(f.agent.id, "clear", undefined, read, "session-1", false);
+    f.heartbeat(read + 1);
+    assert.deepEqual([f.activity.stall(f.agent, read + 1)?.since, f.activity.stall(f.agent, read + 1)?.turnEnded],
+      [START + 1_000 + ACTIVITY_TURN_END_STALL_MS, true], "read again and again, it stays listed");
+  }
 });
 
 test("#463: a join that replaces the session starts its evidence afresh, and any join takes back a finished turn", () => {

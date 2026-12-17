@@ -24,7 +24,7 @@ struct CLIScreenPatternsTests {
 
   @Test func everyRuleTheReadingNamesIsInTheDataFile() {
     let named = ["menu.pointer-number", "menu.above-composer", "prompt.numbered-option", "composer.box", "composer.unrecognized", "composer.none",
-                 "pane.shell", "pane.copy-mode", "session.changed", "host.unreachable", "check.rate-limited"]
+                 "pane.shell", "pane.copy-mode", "pane.small", "session.changed", "host.unreachable", "check.rate-limited"]
     let ids = CLIScreenPatterns.current.ruleIDs
     for id in named { #expect(ids.contains(id), "\(id)") }
     #expect(ids.count == CLIScreenPatterns.current.words.count + CLIScreenPatterns.current.structural.count, "every id once")

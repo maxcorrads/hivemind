@@ -17,9 +17,11 @@ final class FakeTmux: TmuxRunning {
     var agent: String?
     /// Its active pane's id (`%N`).
     var pane = ""
-    /// What runs in front in the pane, and whether it is scrolled back (copy mode).
+    /// What runs in front in the pane, whether it is scrolled back (copy mode), and its size (tmux's default).
     var command = "codex"
     var inMode = false
+    var columns = 80
+    var rows = 24
     /// What the pane shows: an idle Codex composer holding what was typed, unless a test says otherwise, before and
     /// after the typing.
     var screen: String?
@@ -94,10 +96,11 @@ final class FakeTmux: TmuxRunning {
       let named = args[args.firstIndex(of: "-t")! + 1]
       let found = named.hasPrefix("%") ? sessions.first { $0.value.pane == named } : sessions.first { "=\($0.key):" == named }
       guard let (name, session) = found else {
-        return args.contains("capture-pane") ? TmuxResult(status: 1, stdout: "|||||\n", stderr: "can't find pane: \(named)\n")
-          : TmuxResult(status: 0, stdout: "|||||\n")
+        return args.contains("capture-pane") ? TmuxResult(status: 1, stdout: "|||||||\n", stderr: "can't find pane: \(named)\n")
+          : TmuxResult(status: 0, stdout: "|||||||\n")
       }
-      var out = "\(session.pane)|\(name)|\(session.created)|\(session.dead ? 1 : 0)|\(session.inMode ? 1 : 0)|\(session.command)\n"
+      var out = "\(session.pane)|\(name)|\(session.created)|\(session.dead ? 1 : 0)|\(session.inMode ? 1 : 0)|" +
+        "\(session.columns)|\(session.rows)|\(session.command)\n"
       if args.contains("capture-pane") { out += session.shown + "\n" }
       if let change = afterDisplay { afterDisplay = nil; change(self) }
       return TmuxResult(status: 0, stdout: out)

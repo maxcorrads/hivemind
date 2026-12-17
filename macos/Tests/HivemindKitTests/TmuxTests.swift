@@ -23,7 +23,8 @@ struct TmuxCommandTests {
     // session's (its id, name and creation time), the line held in a buffer (a trailing ";" escaped, a leading "-" after
     // "--") so no word of it is read as a command or a format.
     let target = WakeTarget(pane: "%7", session: atlas, createdSeconds: 1_700_000_001)!
-    let header = "#{pane_id}|#{session_name}|#{session_created}|#{pane_dead}|#{pane_in_mode}|#{pane_current_command}"
+    let header = "#{pane_id}|#{session_name}|#{session_created}|#{pane_dead}|#{pane_in_mode}|#{pane_width}|#{pane_height}|" +
+      "#{pane_current_command}"
     let condition = "#{&&:#{==:#{pane_id},%7},#{&&:#{==:#{session_name},hm-acme-atlas},#{==:#{session_created},1700000001}}}"
     #expect(tmux.wakePane(atlas) == base + ["display-message", "-p", "-t", "=hm-acme-atlas:", header])
     #expect(tmux.wakeInspect(target) == base + ["display-message", "-p", "-t", "%7", header, ";", "capture-pane", "-p", "-t", "%7"])

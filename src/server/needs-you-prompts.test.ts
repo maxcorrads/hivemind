@@ -3,14 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { ACTIVITY_STALL_MS } from "../shared/agent-activity.ts";
+import { ACTIVITY_STALL_MS, ACTIVITY_TURN_END_STALL_MS } from "../shared/agent-activity.ts";
 import { DEFAULT_STALLED_AFTER_MS, PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_LIMIT, PROMPT_CHECK_QUIET_MS, PROMPT_HOOK_CONFIRM_MS, promptWords,
-  type NeedsYouPrompt, type NeedsYouSummary, type PromptCheckResult } from "../shared/needs-you.ts";
+  type NeedsYouPrompt, type NeedsYouStalled, type NeedsYouSummary, type PromptCheckResult } from "../shared/needs-you.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
 import { launcherSignature } from "./launcher-channel.ts";
-import { markInboxRead, updateRows } from "./test-fixtures.ts";
+import { listRows, markInboxRead, updateRows } from "./test-fixtures.ts";
 
 // Needs you's "Waiting at its terminal" (#465, docs/needs-you.md#waiting-at-its-terminal): an agent at a CLI prompt,
 // reported by Claude Code's Notification hook through the agent's MCP process, or read on its pane by Server.app's
@@ -258,6 +258,172 @@ test("what the broker read lists the agent with the prompt's words; a read with 
   // A prompt with no words is none.
   f.record(f.result({ text: " \u0007 ", at: reported + 30 }));
   assert.deepEqual(f.prompts(), []);
+});
+
+/**
+ * The worker of `f` acts at `start` on the session `hm-alpha-forge`; Human's mail comes 2.5 minutes later, while it works
+ * on its own. Then the broker's reads of its pane, each at its time (the agents' heartbeats and the sweep first).
+ */
+function turnReads(f: ReturnType<typeof fixture>) {
+  const start = Date.now();
+  f.beat(start);
+  f.hive.activity.action(f.worker.agent.id, start);
+  f.sessions([{ name: "hm-alpha-forge", agent: f.worker.agent.name, createdAt: 5 }]);
+  const mail = (at: number) => {
+    f.beat(at);
+    f.hive.messages.postMessage(f.human, { channel: f.hive.channels.openDm(f.human, f.worker.agent.name).id, body: "Where are you with the migration?" });
+  };
+  mail(start + 150_000);
+  const read = (rule: string, at: number, state: PromptCheckResult["state"] = "clear", session?: PromptCheckResult["session"]) => {
+    f.beat(at);
+    f.record(f.result({ state, rule, text: state === "prompt" ? "Do you want to proceed?" : undefined, at, ...(session ? { session } : {}) }));
+  };
+  const stalled = (at: number) => { f.beat(at); return f.items(at).filter((item): item is NeedsYouStalled => item.kind === "stalled"); };
+  const ids = (at: number) => stalled(at).map(item => item.id);
+  const notified = (at: number) => f.hive.needsYou.notices(at).active.filter(id => id.startsWith("stalled:"));
+  /** The agent waits and its wait returns its mail, which it reads. */
+  const listens = (at: number) => {
+    f.beat(at);
+    const token = f.hive.activity.waitStarted(f.worker.agent.id, "inbox", at);
+    markInboxRead(f.hive, f.worker.agent.id);
+    f.hive.activity.waitEnded(f.worker.agent.id, token, "mail", at + 1);
+    f.beat(at + 1);
+  };
+  return { start, mail, read, stalled, ids, notified, listens, minute: (n: number) => start + n * 60_000 };
+}
+
+test("#534: reads of the CLI waiting at its composer, a minute apart and after the mail, list an agent not listening at the second, long before the threshold", async t => {
+  const f = fixture(t);
+  const { start, read, ids, notified, listens, minute, mail } = turnReads(f);
+  // Read while a turn runs: busy in it.
+  read("busy.interrupt", minute(3));
+  assert.deepEqual(ids(minute(3) + ACTIVITY_TURN_END_STALL_MS), []);
+  // Then at its composer: the turn ended, and its CLI said nothing (Codex runs no notify after a turn that ended in an
+  // error). One read is no proof (someone may start a turn in the session right after it): nothing a minute later.
+  read("footer.context-left", minute(5));
+  assert.deepEqual(ids(minute(5) + ACTIVITY_TURN_END_STALL_MS), []);
+  assert.deepEqual(notified(minute(5) + ACTIVITY_TURN_END_STALL_MS), []);
+  // The next read finds it there still: listed at that read, threshold or not, as not listening only.
+  read("footer.context-left", minute(7));
+  const id = `stalled:${f.worker.agent.id}:${minute(7)}`;
+  assert.deepEqual(ids(minute(7)), [id]);
+  assert.ok(minute(7) - start < ACTIVITY_STALL_MS + DEFAULT_STALLED_AFTER_MS, "long before the threshold would have listed it");
+  assert.deepEqual(f.prompts(minute(7)), []);
+  assert.deepEqual(notified(minute(7)), [id], "and notified");
+  // It waits again: gone, and that turn with it.
+  listens(minute(8));
+  assert.deepEqual(ids(minute(8) + 1), []);
+  // Claude Code's input box is an idle composer too.
+  mail(minute(9));
+  read("composer.box", minute(12));
+  read("composer.box", minute(14));
+  assert.deepEqual(ids(minute(14)), [`stalled:${f.worker.agent.id}:${minute(14)}`]);
+});
+
+test("#534: a turn begun right after a read of the idle composer, or a screen it could not read since, is no turn's end", async t => {
+  const f = fixture(t);
+  const { read, ids, notified, listens, minute, mail } = turnReads(f);
+  // At its composer at 3 minutes; ten seconds later someone starts a turn in the session, which Hivemind does not see.
+  read("footer.context-left", minute(3));
+  for (const at of [minute(4), minute(5) - 1]) {
+    assert.deepEqual(ids(at), [], "never listed on that one read");
+    assert.deepEqual(notified(at), []);
+  }
+  // The next read finds that turn running: still nothing, and only today's five minutes and the threshold list it.
+  read("busy.interrupt", minute(5));
+  assert.deepEqual(ids(minute(7)), []);
+  // The agent listens and reads its mail. Read at its composer, then scrolled back (copy mode): new mail after that is
+  // never listed on the old read, only after two new ones.
+  listens(minute(8));
+  read("footer.context-left", minute(11));
+  read("pane.copy-mode", minute(13), "unknown");
+  mail(minute(13) + 30_000);
+  assert.deepEqual(ids(minute(14) + 30_000), []);
+  read("footer.context-left", minute(15));
+  assert.deepEqual(ids(minute(16)), []);
+  read("footer.context-left", minute(17));
+  assert.deepEqual(ids(minute(17)), [`stalled:${f.worker.agent.id}:${minute(17)}`]);
+});
+
+test("#534: a busy word read after a turn's end keeps the agent listed; a reported end too", async t => {
+  const f = fixture(t);
+  const { read, ids, minute } = turnReads(f);
+  read("footer.context-left", minute(5));
+  read("footer.context-left", minute(7));
+  const id = `stalled:${f.worker.agent.id}:${minute(7)}`;
+  // Codex's last answer above its composer says "press Esc to interrupt the command": the broker reads a busy word.
+  for (const at of [minute(9), minute(11)]) {
+    read("busy.interrupt", at);
+    assert.deepEqual(ids(at), [id], "the same card, listed");
+  }
+  // A turn its CLI reported ended stays so too.
+  const token = f.hive.activity.waitStarted(f.worker.agent.id, "inbox", minute(12));
+  f.hive.activity.waitEnded(f.worker.agent.id, token, "aborted", minute(12));
+  f.hive.activity.action(f.worker.agent.id, minute(12) + 1);
+  const turn = minute(13);
+  f.beat(turn);
+  f.hive.activity.turnEnded(f.worker.agent.id, turn);
+  read("busy.interrupt", turn + 30_000);
+  assert.deepEqual(ids(turn + ACTIVITY_TURN_END_STALL_MS), [`stalled:${f.worker.agent.id}:${turn + ACTIVITY_TURN_END_STALL_MS}`]);
+});
+
+test("#534: a stall keeps its session for as long as it lasts, and a namesake's reads say nothing of its agent", async t => {
+  const f = fixture(t);
+  const { read, stalled, minute } = turnReads(f);
+  read("footer.context-left", minute(5));
+  read("footer.context-left", minute(7));
+  const local = { name: "hm-alpha-forge", host: null, createdAt: 5 };
+  assert.deepEqual(stalled(minute(7)).map(item => item.session), [local]);
+  read("busy.interrupt", minute(9));
+  assert.deepEqual(stalled(minute(9)).map(item => item.session), [local], "a busy read leaves the card and its session");
+  // The session on this Mac is gone, and a namesake on a host, launched for the same agent, is now the only match.
+  f.sessions([{ name: "hm-alpha-forge", host: HOST, agent: f.worker.agent.name, createdAt: 5 }]);
+  const [item] = stalled(minute(11));
+  assert.deepEqual([item?.id, item?.session], [`stalled:${f.worker.agent.id}:${minute(7)}`, null], "the card names no other session");
+  assert.deepEqual(f.hive.needsYou.promptChecks(minute(11)).checks, [], "nor is the other one read in its place");
+  const remote = { name: "hm-alpha-forge", host: HOST, createdAt: 5 };
+  read("prompt.do-you-want", minute(11), "prompt", remote);
+  assert.deepEqual(f.prompts(minute(11)), [], "and its reads say nothing of this agent");
+});
+
+test("#534: a stall hidden under a threshold Human raised keeps its session: listed again, it names no other", async t => {
+  const f = fixture(t);
+  const { start, stalled } = turnReads(f);
+  const since = start + 150_000 + ACTIVITY_STALL_MS;
+  const shown = since + DEFAULT_STALLED_AFTER_MS;
+  f.beat(since);
+  const local = { name: "hm-alpha-forge", host: null, createdAt: 5 };
+  assert.deepEqual(stalled(shown).map(entry => [entry.id, entry.session]), [[`stalled:${f.worker.agent.id}:${since}`, local]]);
+  f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 30 * 60_000 });
+  assert.deepEqual(stalled(shown + 60_000), []);
+  f.sessions([{ name: "hm-alpha-forge", host: HOST, agent: f.worker.agent.name, createdAt: 5 }]);
+  assert.deepEqual(stalled(shown + 120_000), []);
+  f.hive.needsYou.setSettings(f.human, { stalledAfterMs: DEFAULT_STALLED_AFTER_MS });
+  assert.deepEqual(stalled(shown + 180_000).map(entry => [entry.id, entry.session]), [[`stalled:${f.worker.agent.id}:${since}`, null]]);
+});
+
+test("#534: a stall a turn's end listed ends when its agent listens, crediting the wake-up, whatever the reads meanwhile", async t => {
+  const f = fixture(t);
+  const { read, ids, minute } = turnReads(f);
+  const episodes = () => listRows(f.hive, "needs_you_episodes", { orderBy: "listed_at" }).map(row => [row.id, row.resolved_at, row.outcome]);
+  read("footer.context-left", minute(5));
+  read("footer.context-left", minute(7));
+  const id = `stalled:${f.worker.agent.id}:${minute(7)}`;
+  assert.deepEqual(ids(minute(7)), [id]);
+  f.hive.needsYou.recordWakeUp(f.human, { itemId: id, outcome: "sent", at: minute(7) + 30_000 }, minute(7) + 30_000);
+  // A busy read, then a prompt on screen (listed as such meanwhile): the stall goes on, and so does its episode.
+  read("busy.interrupt", minute(9));
+  assert.deepEqual(episodes(), [[id, null, null]]);
+  read("prompt.do-you-want", minute(11), "prompt");
+  assert.deepEqual([ids(minute(11)), f.prompts(minute(11)).length], [[], 1]);
+  assert.deepEqual(episodes(), [[id, null, null]], "hidden by the prompt, not by the threshold");
+  // It listens: over, Human's.
+  f.beat(minute(11) + 30_000);
+  f.hive.activity.waitStarted(f.worker.agent.id, "inbox", minute(11) + 30_000);
+  f.hive.needsYou.refresh(minute(11) + 30_000);
+  assert.deepEqual(episodes(), [[id, minute(11) + 30_000, "resolved"]]);
+  const view = f.hive.supervision.view(f.human, minute(12));
+  assert.equal(view.projects.find(entry => entry.project.id === f.alpha.id)?.stats["7d"].notListening.endedAfterWakeUp, 1);
 });
 
 test("launcher channel: the checks and the results go over the signed channel only", async t => {

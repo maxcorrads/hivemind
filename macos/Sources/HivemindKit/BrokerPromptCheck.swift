@@ -14,13 +14,20 @@ public enum PromptCheck {
   nonisolated public static let maxText = 1000
   /// A session is read at most this often (PromptCheckLedger).
   nonisolated public static let minInterval: TimeInterval = 60
+  /// The smallest pane whose idle composer the check reports as such (`clear` with its ready rule), which the server takes
+  /// for the end of the agent's turn (docs/needs-you.md#screen-patterns). A smaller one may well hide a running turn's
+  /// status: above its top row (a short pane shows the composer and its footer only), or cut at its right edge. Its
+  /// idle composer is reported as `pane.small`: no prompt, and nothing said of the turn.
+  nonisolated public static let turnMinRows = 16
+  nonisolated public static let turnMinColumns = 60
 }
 
 /// What one prompt check found. Each case names the rule of the screen patterns (or the step) that decided.
 public enum PromptCheckOutcome: Equatable, Sendable {
   /// A prompt is on screen; `text` is its words, plain text, one screen line per line.
   case prompt(text: String, rule: String)
-  /// No prompt: the CLI waits at its composer, runs a turn, or exited and left its shell.
+  /// No prompt: the CLI waits at its composer, runs a turn, or exited and left its shell; or a pane too small to tell
+  /// an idle composer from a running turn whose status it cuts off (`pane.small`).
   case clear(rule: String)
   /// Cannot tell: a screen the patterns do not know, copy mode, another session under the name, a host or tmux that
   /// could not be asked, or a check of the same session a moment ago.
@@ -91,10 +98,12 @@ extension TerminalBroker {
     }
     switch await reader.inspect(target) {
     case .refused(let why): return .refused(why)
-    case .screen(let screen):
+    case .screen(let screen, let size):
       let decision = WakeScreen.decide(screen)
       switch decision.readiness {
       case .prompt: return .prompt(text: WakeScreen.promptText(screen) ?? "A prompt is on screen.", rule: decision.rule)
+      case .ready where size.rows < PromptCheck.turnMinRows || size.columns < PromptCheck.turnMinColumns:
+        return .clear(rule: "pane.small")
       case .ready, .busy: return .clear(rule: decision.rule)
       case .unknown: return .unknown(rule: decision.rule)
       }
@@ -129,7 +138,7 @@ extension TerminalBroker {
     }
     switch await reader.inspect(target) {
     case .refused(let why): return .failure(why.error(agent: "its agent", session: session))
-    case .screen(let screen):
+    case .screen(let screen, _):
       deps.log("[broker] saved the screen of \(session) as a test fixture")
       return .success(ScreenFixture(screen: screen, redaction: redaction, at: date))
     }
