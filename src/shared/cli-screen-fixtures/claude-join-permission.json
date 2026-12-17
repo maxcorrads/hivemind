@@ -1,0 +1,25 @@
+{
+  "expect": {
+    "readiness": "prompt",
+    "rule": "prompt.do-you-want",
+    "text": "Tool use\nhivemind - join(role: \"worker\", claim: \"[key]\", terminalSession:\n\"xx-xxxx-xxxxx\") (MCP)\nDo you want to proceed?\n❯ 1. Yes\n2. Yes, and don't ask again for hivemind - join commands\n3. No, and tell Claude what to do differently (esc)"
+  },
+  "fixture": 1,
+  "note": "Claude Code asks permission for the launch prompt's join call before the launch has joined: its arguments show the reserved worker's launch ticket, which the broker reports as [key] (ScreenRedaction.keys); a fixture keeps it redacted too.",
+  "patterns": 3,
+  "screen": [
+    "> Call the Hivemind join tool now.",
+    "",
+    "╭──────────────────────────────────────────────────────────────────╮",
+    "│ Tool use                                                         │",
+    "│                                                                  │",
+    "│   hivemind - join(role: \"worker\", claim: \"[key]\", terminalSession: │",
+    "│   \"xx-xxxx-xxxxx\") (MCP)                                          │",
+    "│                                                                  │",
+    "│ Do you want to proceed?                                          │",
+    "│ ❯ 1. Yes                                                         │",
+    "│   2. Yes, and don't ask again for hivemind - join commands       │",
+    "│   3. No, and tell Claude what to do differently (esc)            │",
+    "╰──────────────────────────────────────────────────────────────────╯"
+  ]
+}

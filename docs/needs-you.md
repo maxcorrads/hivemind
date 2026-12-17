@@ -2,8 +2,8 @@
 
 **Needs you** is one view of what waits for Human, in every project, next to what is running there. It replaces asking
 agents for status: blocked tasks, questions, agents that stopped listening, agents waiting at a prompt in their terminal,
-sessions left behind and remote hosts with a problem come to you, in the app and as macOS notifications. So do jobs that
-finished, until you have seen them.
+launches no agent joined from, sessions left behind and remote hosts with a problem come to you, in the app and as macOS
+notifications. So do jobs that finished, until you have seen them.
 
 The server computes it from task, agent and message state, and from what Hivemind Server.app reports about its hosts
 and the terminal broker's sessions. No model is called and no token is spent.
@@ -39,7 +39,7 @@ The count is where you already look, too:
 
 The header says how many things wait and how long the oldest has: **3 things need you · oldest 52 min**. Under it, as
 in For you, **By project** or **All, oldest first** (remembered in this browser), and a chip per kind that waits now:
-Authorizations, Questions, Blocked, Not listening, Disconnected and Hosts. The server counts the question sets beyond
+Authorizations, Questions, Blocked, Not listening, At a prompt, Not joined, Disconnected and Hosts. The server counts the question sets beyond
 those listed inline by kind (`moreAuthorizations`), so a project's only authorization request has its chip before it
 is loaded. Picking a project shows everything again, and a kind that leaves the view takes its chip with it for good.
 Changing the order or a filter loses nothing a card holds: a draft answer, a request on its way, a confirmation and
@@ -64,9 +64,10 @@ named in the one line. The header's checkpoint is left out when its task belongs
 task's next action itself.
 
 Then **what waits for you**, oldest first. Each card has a thin stripe in its kind's colour (the colour of its label)
-and its time right after the label: *Blocked for 52m*, *Not listening for 12m*, *Host 25m ago*, *Atlas asked 14m
-ago*. Each has one primary action (**Open thread** for a blocked task, **Approve** or **Submit** for a question, **Wake
-up**, **Open terminal** for a prompt, **Resume…**, **Retry**), drawn as such among the others.
+and its time right after the label: *Blocked for 52m*, *Not listening for 12m*, *Not joined started 7m ago*, *Host 25m
+ago*, *Atlas asked 14m ago*. Each has one primary action (**Open thread** for a blocked task, **Approve** or **Submit** for
+a question, **Wake up**, **Open terminal** for a prompt or a launch that has not joined, **Resume…**, **Retry**), drawn as
+such among the others.
 
 | Item | When it is listed | Actions |
 | --- | --- | --- |
@@ -74,6 +75,7 @@ up**, **Open terminal** for a prompt, **Resume…**, **Retry**), drawn as such a
 | **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**, and reads as the action, small, over the agent's request. A request the rules leave to a brain (the one that assigned the task, or for a brain's own request another brain of the project) is listed only once it escalates to you: that brain did not answer within 10 minutes, is offline or can no longer read the request ([Brain approves](authorization-rules.md#brain-approves)); its notification starts with why. A set asked in a task thread names the task (its objective opens the thread) and the brain it is from: *Task Ship the importer · task from Atlas*. | Answer it on the card, or **Open thread**. The set sits flat in the card, at its full width, with no frame or state label of its own. An authorization request takes one click (see [Deciding authorization requests](#deciding-authorization-requests)). Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way, each in its place by age (in its project, and in the one list). Under a chip, the line says how many of that kind are left to load. A new revision loads them again; if that fails, the line says so and offers to load them again from the inline ones. For you lists an open set in one line (**Forge asks for authorization · Answer in Needs you**; a request still with its brain, **Waiting for Atlas · Open thread**, as it is not here yet); its full card is here and in its thread. For you's badge counts an unread open set once, with Needs you, only when Needs you holds it. |
 | **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it; when its CLI reported that its turn ended (Codex after each turn, Claude Code when its Stop hook let the turn end), a minute after that turn or the mail, or when the broker read its CLI waiting at its composer twice, a minute apart or more and the second a minute after the mail (a turn its CLI did not report, such as a Codex turn that ended in an error), at that second read; and the card is listed at once ([Keeping agents listening](agent-connection.md#keeping-agents-listening)). Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Open terminal** shows the session, to see what the agent is doing first. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
 | **Waiting at its terminal** | An agent's CLI shows a prompt that nobody answers: a permission or approval prompt, a trust or update question, a menu. A Claude Code session reports its permission prompts at once; for every CLI, the broker reads the screen of an agent that looks busy but has done nothing Hivemind saw for 3 minutes. Listed at once, with no threshold. The card shows the prompt's words, as plain text, where they come from, since when, and the mail queued meanwhile; once the broker read the prompt on screen, such an agent is not listed as not listening too. See [Waiting at its terminal](#waiting-at-its-terminal). | **Open terminal** shows the session, to answer the prompt there: the card's primary action. **Resume…** stops that session, then opens Launch agent on its host, as a stalled agent's does; right before the stop (Resume or **Stop session…**), the server must still list this very wait on this very session. **Open agent** opens the agent panel. Nothing is ever typed into a prompt from Needs you. |
+| **Not joined** | The terminal broker lists a session launched for a project (its launch's project label) that no agent has joined from, 5 minutes after tmux created it: its CLI stopped before it called `join` (not logged in, a prompt, an exit), so its agent was never online and nothing else lists it. The launch was for a reserved worker (a brain's request, a template), for an agent resumed, or for a new agent. The card names the agent (or *A new agent*), the exact session and when it started, and why when the broker read it on its screen: a login problem with the CLI's words, a prompt with its words, or a CLI that exited and left its shell. See [Not joined](#not-joined). | **Open terminal** shows that exact session, to see why and fix it there (or end it from the Terminals sheet's row menu): the card's primary action. **Open agent** opens the agent the launch was for, when it had one. Nothing is typed from here. |
 | **Disconnected** | The terminal broker lists a session whose agent has not been seen by Hivemind for longer than the threshold (6 hours unless you choose another). The CLI may have exited and left its shell, or hung. The card says what the agent leaves behind: its open tasks (up to three by name, each a link to its thread, the rest counted), for a brain those it delegated and whose results it reviews too (**delegated · waiting for its review**), and the mail queued for it: exactly, or **at least** so many when the inbox could not count it all, and never "no mail" when it could not count any. | **Open terminal** shows the session. **Resume…** stops the stale session, then opens Launch agent to resume the same agent on the host the session ran on. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
 
 Hosts belong to no project. Every host with a problem is in one card, after what waits in the projects, each with its
@@ -95,7 +97,9 @@ Needs you's cards, the [agent panel](guide.md#the-agent-panel) and [restart reco
 offer one set of agent actions, under the same labels and in the same order: **Open terminal** · **Resume…** ·
 **Open agent** · **Stop session…**, the destructive one last. An agent that is not listening has **Wake up** first; the
 panel adds **Message**, and has no Open agent since it is that agent's panel.
-They are one implementation (`web/session-actions.tsx`): the same rules, the same confirmation and the same stop.
+They are one implementation (`web/session-actions.tsx`): the same rules, the same confirmation and the same stop. A
+launch no agent joined from has no agent at work to resume or stop: its card offers **Open terminal**, by the same rule
+(the exact session, listed alone under its name), and **Open agent** when the launch was for one.
 Restart recovery, whose sessions are gone, offers **Resume** (that agent alone, where it ran, with its account and
 its last conversation, as **Resume N agents** does) and **Open agent** on each row, and says once under the list that
 Open terminal and Stop session are not offered because those sessions ended.
@@ -213,8 +217,8 @@ The keys do nothing while you type in a field or a sheet is open.
 An item leaves the view as soon as it is resolved: the task is accepted again or revised, the set is answered or
 closed, an agent that was not listening has a `wait` in flight again, its mail is read or withdrawn, or it goes
 offline, is archived or removed, an agent waiting at its terminal does anything Hivemind sees or the broker no longer
-reads a prompt on its screen, a disconnected agent reconnects or its session ends, the host is fine again, a finished
-job is closed or its thread opened.
+reads a prompt on its screen, an agent joins from a launch that had not joined (or its session ends), a disconnected agent
+reconnects or its session ends, the host is fine again, a finished job is closed or its thread opened.
 
 ### Finished jobs
 
@@ -424,6 +428,79 @@ timeout 10 s), beside its [Stop hook](agent-connection.md#claude-code-the-stop-h
 reads only the last `--settings`. Claude merges it with your own settings and hooks. The files are in
 `<HIVEMIND_HOME>/clients/claude-settings`, named by their content (`launch-<hash>.json` without a profile).
 
+### Not joined
+
+A launch whose CLI stops before it calls `join` leaves a session at its error: Claude Code that cannot read its login
+("Not logged in · Please run /login", as when the login keychain of a remote Mac is locked in an SSH session), Codex at
+its sign-in screen, a trust question, a CLI that exited. Its agent was never online, so it is never "not listening",
+and nothing else would say so: Needs you lists the session as **Not joined**.
+
+**Which sessions.** Every session the broker lists (`PUT /api/launcher/sessions`) whose launch recorded a project of the
+hive, 5 minutes (`UNJOINED_AFTER_MS`) after tmux created it, unless an agent of that project joined from it, as far as
+Hivemind can tell. What counts is the agent's last join, as the join itself records it (`agents.joined_at`, whatever
+the heartbeat's throttle left of its last contact), never a heartbeat: an agent heard from on one host says nothing of a
+session made since on another under the same name. Certainly joined:
+
+- an agent whose last join reported the session's name (`agent.terminalSession`), when this is the only session of that
+  name the broker lists that its record allows to be that agent's (its project, no other agent's name) and that tmux
+  created before that join;
+- the agent the launch recorded, reporting no session (a CLI that does not pass the label on), when this is the only
+  session recorded for it that tmux created before its last join.
+
+A guess lists nothing either, and is never remembered: the agent the launch recorded, reporting no session, joined after
+several of its sessions started; or, for a new agent's launch (`hm-<project>-new-<n>`, recorded for no agent), an agent
+new to the project since tmux created the session, reporting no session, that no listed session's launch was for and no
+template reserved: it may be the one it started.
+
+A session of this Mac's tmux reads the server's clock, so it gets no allowance: a relaunch made just after its agent was
+last heard from, or after an agent joined, is no join. A host's session reads its host's clock, and gets five minutes,
+as the disconnected match allows. A session certainly joined is never listed afterwards while the server runs, whatever
+its agent does since; that is kept while the session may still run: a session of this Mac that is no longer listed has
+ended, a host's goes once its host lists another session under its name, or after a week without being listed (a host
+that cannot be reached lists none of its sessions meanwhile). A session recorded for an agent the project does not have
+(removed, archived, a name it does not know), or for no project of the hive, is not listed: nobody is to join from it.
+A session listed here is not also listed as a disconnected agent's.
+
+**Why.** From the moment such a session is 3 minutes old, Hivemind Server.app's broker reads its pane with the prompt
+check's steps (the active pane by name once, then by its id, only while it is still the session created at that time;
+once a minute per session at most), types nothing, and reports what it found apart from the agents' checks
+(`unjoined`, see [What Server.app reports](#what-serverapp-reports)): a **login** problem, by the
+[login rules](#screen-patterns), anywhere in the bottom lines, also on what a CLI that exited left above its shell (the
+words of a sign-in menu, else the lines that show the problem); a **prompt** with its words; a CLI that **exited** (only
+a shell is left); or nothing telling (`clear`: its composer or a turn; `unknown`). The server asks for each such
+session again 2 minutes after its last read, the never read first, then the least recently read, 16 at most per round.
+The card shows the newest telling read: a read that cannot tell keeps it, one with no problem on screen clears it, and
+a read that began before the one kept is dropped. So the card listed at 5 minutes says why already. A key or a ticket
+on screen is never reported: the launch's join call may show its reserved worker's ticket in a permission dialog before
+it is used, so the broker writes every Hivemind session key and ticket (`hm_`, `hmc_`) and the common API keys and tokens
+as `[key]`, also one a dialog wrapped onto the next line, and the server does the same with any words it keeps
+(`redactKeys`). The agents' results are posted first, then the launches' apart, after at most 45 seconds of reads in a
+round, each post under 120 KiB: a host that answers slowly never holds the agents' results back.
+
+**It leaves** when an agent joins from the session, when the broker no longer lists it (stopped from the Terminals
+sheet, or its reserved worker withdrawn after 30 minutes, which stops it), or when the agent it was launched for is
+removed or archived. The notification says who has not joined and why: "Forge has not joined · Alpha" with the CLI's
+words ("Its terminal shows a login problem: Not logged in · Please run /login").
+
+**Older pages.** A Human page opened before the upgrade runs the old bundle, which would take a Not joined item for a
+disconnected agent's card and fail on it. The view (`GET /api/ui/needs-you`) lists Not joined only to a page that names
+it in the `x-hivemind-needs-you-kinds` header (`unjoined`), as this release's pages do; an older page gets the view
+without it, its count too. Its sidebar count still counts it until it reloads. Server.app notifies of it from the first
+answer that holds its session list, as of a disconnected session (a launch that had not joined then is learned, not
+notified), once per launch, and withdraws it when an agent joins from it.
+
+**Open terminal** shows exactly the session the card names: the page asks for that session with its host and creation
+time (`terminal-attach` with `expect`, the broker's `attach.exact`), and the broker lists it afresh first. One made
+again under its name after the page's last list is refused, not shown in its place.
+
+**What remains.** What the server knows of a launch's reads, and the sessions it saw an agent join from, live in its
+memory: a restart forgets them, and reads the session again; a session whose agent joined from it and has since joined
+from another is then listed again. A launch into a session that already ran its agent (a running session reused by Launch agent) is not told
+apart from that agent's own: its agent was heard from since the session started. A session launched as a new agent whose
+CLI does not pass the session label on is not listed once any agent joined the project since it started. A command that
+is not an agent CLI, launched in a project's session, is listed too: it never joins. Not joined is not counted in the
+[supervision statistics](supervision.md).
+
 ### Screen patterns
 
 Wake up's readiness check and the prompt check read a pane with the same patterns, which are data:
@@ -434,10 +511,17 @@ it), so the apps, the tests and the fixtures read one copy. It holds:
 - `bottomLines` (24): how many lines from the bottom are read. The conversation above is the agent's own text.
 - `characters`: the composer's prompt characters (`>`, `›`, older Codex `▌`, `❯`), box borders, box and rule characters,
   and a menu's pointers.
-- `words`: each rule with its `id`, its `kind` and its texts, matched anywhere in a line, lowercased. `prompt.*` rules
-  are prompts' words (`do you want`, `would you like`, `do you trust`, `allow command`, `don't ask again`, `press enter`,
-  `esc to cancel`, `(y/n)`, `update available`, `select model`…); `busy.interrupt` a running turn (`esc to interrupt`);
-  `footer.*` an idle composer's footer (Codex's `context left`, `? for shortcuts`, `⏎ send`, Claude Code's mode line).
+- `words`: each rule with its `id`, its `kind`, the CLIs it is for and its texts, matched anywhere in a line, lowercased.
+  `prompt.*` rules are prompts' words (`do you want`, `would you like`, `do you trust`, `allow command`, `don't ask
+  again`, `press enter`, `esc to cancel`, `(y/n)`, `update available`, `select model`…); `busy.interrupt` a running turn
+  (`esc to interrupt`); `footer.*` an idle composer's footer (Codex's `context left`, `? for shortcuts`, `⏎ send`, Claude
+  Code's mode line). `login.*` rules (version 3) are the CLIs' login problems, read only for a launch no agent has joined
+  from ([Not joined](#not-joined)): `not logged in`; Claude Code's `run /login` and `select login method`; Codex's
+  `sign in again`, `sign in with chatgpt`, `sign in with device code`; Cursor's `press any key to log in`, `please log
+  in again`, `log in first with`. Whole phrases of a login problem, never a command's name (a shell's history shows
+  `codex login status` above "Logged in using ChatGPT") nor a common word (`to log in` is in "to log information"). They
+  decide no readiness: an agent at work may quote such words in its conversation, and Wake up and the prompt check read
+  its screen as before.
 - `structural`: the rules decided by the screen's shape, named so a log line can name them: `menu.pointer-number` (a
   pointer then an option number at the bottom), `menu.above-composer` (the same above an idle composer),
   `prompt.numbered-option` (a numbered option from the composer's box down), `composer.box` (a `>` line between two
@@ -454,9 +538,16 @@ read with the next one too, for a status whose words the pane's width wrapped); 
 composer line with a footer word within 8 lines below, or between two rules, is **ready**; else **unknown**. Each
 answer names the rule that decided it.
 
+A **login problem** is read apart (`WakeScreen.login`): every bottom line a login rule matches, its borders dropped and
+its runs of spaces (a no-break space too) made one, each once, at most 12 lines and 1000 characters, with the rule of the
+lowest. A launch check takes it over the readiness: the prompt's words when the screen reads as a prompt (a sign-in
+menu), else those lines.
+
 **Fixtures.** [`src/shared/cli-screen-fixtures/`](../src/shared/cli-screen-fixtures) holds screens of Codex and Claude
-Code as JSON: the bottom lines, what the patterns decide (`expect.readiness`, `expect.rule`) and, for a prompt, its words
-(`expect.text`). The Swift tests read every fixture with the current patterns; the TypeScript tests check that each
+Code as JSON (Cursor's login screen too): the bottom lines, what the patterns decide (`expect.readiness`, `expect.rule`),
+for a prompt its words (`expect.text`), and the login problem the screen shows (`expect.login`: its rule and words), if
+any. The login screens are those the CLIs draw today with no login (Claude Code 2.1's error and login method picker,
+Codex 0.178's sign-in screen, Cursor's "Press any key to log in…"). The Swift tests read every fixture with the current patterns; the TypeScript tests check that each
 names a rule of the file that fits what it expects and keeps nothing private. To add one from a live pane, use
 Hivemind Server's **Debug → Save Screen as Test Fixture**, then the session: the broker reads that session's pane and
 saves `~/Library/Application Support/Hivemind/screen-fixtures/screen-<time>.json` (0600, named by its time only, never by
@@ -544,16 +635,18 @@ closed. These are the only notifications Needs you sends; there are no other cha
 - **What it says.** "Forge is blocked · Alpha" with what Forge needs; "Atlas asks · Beta" with the first question;
   "Forge asks for authorization · Alpha" with the action and the request; "Atlas is not listening · Alpha" with how
   many messages wait for it; "Forge is waiting at its terminal · Alpha" with the prompt's words (after "Its session
-  reports:" while they are only the hook's); "Quill is disconnected · Alpha" with its session; "Build Mac is
+  reports:" while they are only the hook's); "Forge has not joined · Alpha" (or "A new agent has not joined · Alpha")
+  with why, when the broker read it, else its session; "Quill is disconnected · Alpha" with its session; "Build Mac is
   unreachable" with what went wrong, in fixed words; "Job Release 2.0 finished · Alpha" with its outcome ("1 of 2 tasks
   accepted: Write the changelog. 1 cancelled.", or "Cancelled: none of its 2 tasks was accepted.").
 - **Once per item.** Each item has an id that changes only when the item happens again: a task blocked a second time,
   an agent that listened again and stopped again, an agent that reconnected and left again, a host that failed again,
-  a job that ran again and finished again.
+  a job that ran again and finished again. A launch that has not joined is one item per session
+  (`unjoined:<host>/<name>@<created>`).
   The items that already waited when Hivemind Server started are not notified: you see them in the view. That holds
-  for disconnected sessions and host problems too, which the server only learns once Hivemind Server has reported its
-  sessions and hosts: until then their absence is not taken for a resolution, and once they are known, those already
-  there are not new.
+  for disconnected sessions, launches that have not joined and host problems too, which the server only learns once
+  Hivemind Server has reported its sessions and hosts: until then their absence is not taken for a resolution, and once
+  they are known, those already there are not new.
 - **A stall is what the running server saw.** Whether an agent has a `wait` in flight lives in the server's memory, so
   a server restart forgets it (and a turn its CLI reported ending): the stall's notification is removed, and an agent
   still not listening is marked stalled again 5 minutes after the restart, listed once the threshold passes, and
@@ -594,7 +687,12 @@ which the server holds in memory only:
   prompt's words for `prompt` and `at` when the pane's read began (Unix ms). A result counts only for the session Needs
   you matches to the agent now (its host, name and creation time; while a prompt of it is listed, the session its card
   is bound to), and only when its read began after the agent's last progress and not before a read that already
-  counted; anything else is dropped. See [Waiting at its terminal](#waiting-at-its-terminal).
+  counted; anything else is dropped. See [Waiting at its terminal](#waiting-at-its-terminal). Apart, and only when the
+  server asked for such reads, `unjoined: [{session, state: "login"|"prompt"|"exited"|"clear"|"unknown", rule, text?,
+  at}]` (at most 32): what the broker read on sessions no agent has joined from, `text` the words of a login problem or
+  a prompt. One counts only for a session that is such a session now (the very one), and not when it began before the
+  read already kept. Server.app posts the agents' results and the launches' apart (`{results: [], unjoined}`), each
+  post under 120 KiB, split as it needs. See [Not joined](#not-joined).
 
 An agent's session is the one its last join reported (`agent.terminalSession`), but only when the broker's record of
 it agrees: the same project, no other agent's name, created before the agent was last seen (give or take five minutes
@@ -607,7 +705,9 @@ and name.
 
 Human UI (Human only; agents get 403):
 
-- `GET /api/ui/needs-you` returns the view:
+- `GET /api/ui/needs-you` returns the view. The item kinds added since pages were first served (`unjoined`) are listed
+  only when the request names them in `x-hivemind-needs-you-kinds` (a comma list); without it, the view leaves them
+  out, and `count` with them (see [Not joined](#not-joined)):
 
   ```json
   { "count": 3, "revision": "3f9a1c2e.17", "at": 1765900000000, "sessionsKnown": true,
@@ -636,6 +736,9 @@ Human UI (Human only; agents get 403):
         { "kind": "prompt", "id": "prompt:<agent id>:<since ms>", "since": 0, "agent": { "…": "…" },
           "text": "Do you want to proceed?\n❯ 1. Yes", "source": "screen", "queued": 0,
           "session": { "name": "hm-alpha-forge", "host": null, "createdAt": 0 } },
+        { "kind": "unjoined", "id": "unjoined:<host id or empty>/<session name>@<created ms>", "since": 0, "agent": null,
+          "session": { "name": "hm-alpha-new-1", "host": { "id": "…", "label": "Build Mac" }, "createdAt": 0 },
+          "reason": { "state": "login", "text": "⎿ Not logged in · Please run /login" } },
         { "kind": "disconnected", "id": "disconnected:<agent id>:<last seen ms>", "since": 0, "agent": { "…": "…" },
           "session": { "name": "hm-alpha-quill", "host": null, "createdAt": 0 } } ] } ],
     "finished": [ { "kind": "done", "id": "done:<job id>:<finished revision>", "since": 0,
@@ -654,7 +757,10 @@ Human UI (Human only; agents get 403):
   `session` the session matched as a disconnected agent's is (below), or null when none is known. A `prompt` item's
   `since` is when Hivemind first learned of the prompt, `text` its words (plain text, one screen line per line),
   `source` where they come from (`hook`: Claude Code's hook; `screen`: the broker's read), and `queued` and `session` as
-  a stalled agent's.
+  a stalled agent's. An `unjoined` item's `since` is when tmux created its session, `agent` the agent its launch was for
+  (a reserved worker, or an agent resumed; null for a new agent), `session` that exact session, and `reason` why it has
+  not joined as the broker last read it (`login` or `prompt` with the screen's `text`, `exited` with a null `text`), or
+  null.
   Each project's `jobs` are its open jobs (see [Jobs](#jobs)): `phase` is one of `launching`, `assigned`, `working`,
   `blocked` and `review`; `since` when the task entered its state; `note` what a blocked task's worker needs or
   a reviewed task's result summary; `checkpoint` the newest one, with the worker that saved it, the objective it was
@@ -702,9 +808,11 @@ Launcher channel (Hivemind Server.app only, signed):
   With `after` the revision the caller holds, the answer waits (up to `timeoutMs`, at most 30 000) until the view
   changes; with any other revision, or none, it is answered at once.
 - `PUT /api/launcher/sessions`: see above.
-- `GET /api/launcher/prompt-checks` answers `{checks: [{agentId, session: {name, host?, createdAt}}]}`: the agents whose
-  panes the broker should read, at most 16 (see [Waiting at its terminal](#waiting-at-its-terminal)); none before the
-  session list is known. `PUT /api/launcher/prompts` takes what it read (see above; a 128 KiB body), and answers `{ok}`.
+- `GET /api/launcher/prompt-checks` answers `{checks: [{agentId, session: {name, host?, createdAt}}], unjoined:
+  [{session: {name, host?, createdAt}}]}`: the agents whose panes the broker should read, at most 16 (see
+  [Waiting at its terminal](#waiting-at-its-terminal)), and apart the sessions no agent has joined from, at most 16 (see
+  [Not joined](#not-joined)); none before the session list is known. `PUT /api/launcher/prompts` takes what it read
+  (see above; a 128 KiB body), and answers `{ok}`. A Server.app that predates `unjoined` ignores it and sends none.
 
 Agent API (an agent's MCP process, with its session key):
 
@@ -730,7 +838,8 @@ with the task or the job. A job's finish is three columns of `jobs` (migration 6
 `finished_at`, the revision and time at which it last became done or cancelled (null while it runs), and
 `seen_revision`, the finish Human saw; the partial index `idx_jobs_finished` holds the jobs listed. Everything else is computed: the view is not stored, the
 sessions, host problems and prompt checks Server.app reports live in the server's memory, and so does each agent's
-activity and the prompts it waits at; no migration comes with Waiting at its terminal. For the
+activity and the prompts it waits at, and what the broker read on the launches that have not joined; no migration comes
+with Waiting at its terminal or Not joined. For the
 [supervision statistics](supervision.md#what-is-recorded), the items that have no other history (not listening,
 disconnected, host) are recorded as episodes when they are listed and when and how they leave (`needs_you_episodes`,
 migration 61: their problem over, their agent or host gone, a threshold raised, or a restart), only when the episodes
@@ -785,6 +894,15 @@ change and never waiting for a busy database; and each click of Wake up with its
   remote runtime's layout under its home), gets the agent listed as not listening a minute after its mail; for a turn
   that ended in an error (no notify), the broker's reads of the agent's composer over the signed launcher channel do, at
   the second, and a read of a running turn does not.
+- `src/server/needs-you-unjoined.test.ts`: Not joined: a reserved worker's launch listed 5 minutes on with its session
+  and host, counted, published and notified, and gone once it joins (and never again once seen joined); a relaunch of a
+  known agent listed, not taken for its own session nor listed as disconnected too, gone when it resumes from it; a CLI
+  that passes no label; a new agent's launch listed with no agent until an agent joins from it, and nothing listed on a
+  doubt; no project, another hive's project, a removed or unknown agent's launch, an agent at work, and nothing before
+  the sessions are known; the reads asked from 3 minutes on (oldest first, not again too soon, never read first) and
+  what they say (a login problem with its words, a prompt, an exit, a read that cannot tell, an older one, one with no
+  words, a clear one, another session's); every one of 33 sessions read in turn; and the signed launcher endpoints
+  (an older Server.app's body without `unjoined` still taken).
 - `src/server/needs-you-prompts.test.ts`: Waiting at its terminal: a hook's report listed at once with its words and
   notice (said to be the session's), kept by another prompt, gone when the agent acts, waits, or resumes through the
   API (the old key reporting nothing); a prompt that goes published though the activity stays; the report's plain text
@@ -807,10 +925,11 @@ change and never waiting for a busy database; and each click of Wake up with its
   Hivemind settings file beside the Stop hook, with and without a profile, a tap and a launch's own `--settings`.
 - `src/shared/cli-screen-patterns.unit.test.ts`: the patterns file (one id per rule, no text twice, every rule the reading
   names), the macOS build linking that very file, and every fixture naming a rule that fits and keeping nothing private
-  (in its screen, its words and its note, and in its file's name); and which `clear` reads show the CLI at its idle
-  composer following the patterns (the ready rules only, for every rule and fixture: Codex's composer after a turn that
-  ended in an error, not a running turn's status wrapped by the pane's width, a busy word in the conversation, an exited
-  CLI or `pane.small`).
+  (in its screen, its words, its login problem and its note, and in its file's name); which `clear` reads show the CLI
+  at its idle composer following the patterns (the ready rules only, for every rule and fixture: Codex's composer after
+  a turn that ended in an error, not a running turn's status wrapped by the pane's width, a busy word in the
+  conversation, an exited CLI or `pane.small`); every login rule with a fixture, and sharing no words with a prompt, a
+  turn or a footer.
 - `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
 - `src/server/migrations/runner.test.ts`: migration 57 keeps a saved disconnected threshold and leaves the stalled one
   unset; migration 64 follows each job's finished tasks, adds the seen markers, unset, and the indexes the status reads;
@@ -829,7 +948,9 @@ change and never waiting for a busy database; and each click of Wake up with its
   refusal, sent and typed-but-not-sent, the pause, a replaced or ambiguous session, its Resume with the conversation
   looked up in Launch agent, Open terminal, and why each is off without a session, each click recorded with its outcome;
   an agent waiting at its terminal with the hook's words, then the screen's, Open terminal, a Resume that stops nothing
-  once the prompt is answered, Resume, and no Wake up),
+  once the prompt is answered, Resume, and no Wake up; a launch that has not joined with why, its chip, Open terminal on
+  that very session and not on one made again under its name, no Open agent for a new agent, and the card leaving once
+  an agent joins),
   Statistics, each card's tone, time and one primary action, the empty state
   said once, both thresholds and their saved confirmation (beside the value saved when the view cannot reload, and
   put back after a failed save), an empty hive with a host problem, an event during
@@ -862,13 +983,18 @@ change and never waiting for a busy database; and each click of Wake up with its
   holds exactly the line; a pane switch or a session made again between steps; a repeated or late request; the log
   without the line), and `WakeScreenTests` (Codex's and Claude Code's composers, prompts, menus and turns as they draw
   them, and the composer's text); `CLIScreenPatternsTests.swift`: the build embeds the file of `src/shared`, every rule
-  the reading names is in it, every fixture reads as it says (readiness, rule and the prompt's words), the reading
-  follows the data, and a prompt's words are bounded; `ScreenFixtureTests`: the redaction (network addresses, the
+  the reading names is in it, every fixture reads as it says (readiness, rule, the prompt's words and the login
+  problem), the reading follows the data, a prompt's words are bounded, login rules decide no readiness (an agent quoting
+  such words stays ready), and a login problem's words are the bottom lines that show it, each once and bounded; `ScreenFixtureTests`: the redaction (network addresses, the
   session's names), a saved fixture and its file's name;
   `PromptCheckTests.swift`: the broker's prompt check (a prompt with its words, a composer, a turn, a shell, copy mode,
   another session, an unknown host, the log naming the rule and not the screen, nothing ever typed, once a minute per
   session; an idle composer on a pane too short or too narrow to show a running turn's status reported as `pane.small`,
-  a status wrapped by the pane's width read as a turn), the Debug menu's fixture, and the round that reports to the server (each result dated when its read began); `TmuxTests.swift`: Wake up's tmux
+  a status wrapped by the pane's width read as a turn), the Debug menu's fixture, and the round that reports to the server (each result dated when its read began);
+  `BrokerLaunchCheckTests` there: the launch check (a login problem, a sign-in menu's words, a prompt, a login problem a
+  CLI left above its shell, an exit, a composer, copy mode, another session, an unknown host, the log naming the rule,
+  the rate limit shared with the prompt check, nothing ever typed) and the round's `unjoined` reads, reported apart and
+  only when the server asked; `TmuxTests.swift`: Wake up's tmux
   arguments; `HostsServiceTests.swift`: host problems and a host's retry; `RemoteHostLaunchTests.swift`: the broker's
   list reports, Wake up and a prompt check of a host's session there, and a host that cannot be listed now refusing a
   wake and an exact stop.

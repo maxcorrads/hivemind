@@ -2,7 +2,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, RotateCcw } from "lucide-rea
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { TerminalNotice } from "./TerminalNotice.tsx";
 import {
-  liveSession, terminalBlocker, terminalHub, touchKey, useTerminalState, withControl,
+  liveExactSession, liveSession, terminalBlocker, terminalHub, touchKey, useTerminalState, withControl,
   type TerminalAttachment, type TerminalHub, type TerminalState,
 } from "./use-terminal.ts";
 import { useScreenUsage } from "./ui-usage.ts";
@@ -53,9 +53,15 @@ const CANCEL = Uint8Array.of(0x18);
 const noHub = () => () => {};
 const noState = () => null;
 
-/** The session is known not to run: the broker is connected and its list lacks it (or has it dead). */
-const sessionGone = (state: TerminalState | null, session: string) =>
-  state !== null && state.broker === "connected" && state.sessions !== null && !liveSession(state, session);
+/** The exact session a view shows: its host (null for this Mac) and its creation time, as listed when it was opened. */
+export type ExpectedTerminal = { host: string | null; createdAt: number };
+
+/**
+ * The session is known not to run: the broker is connected and its list lacks it (or has it dead), or, for a view of an
+ * exact session, lists only another one made since under its name.
+ */
+const sessionGone = (state: TerminalState | null, session: string, expect: ExpectedTerminal | null) =>
+  state !== null && state.broker === "connected" && state.sessions !== null && !liveExactSession(state, session, expect);
 
 const TOUCH_KEYS = [
   { key: "esc", label: "Esc" }, { key: "tab", label: "Tab" }, { key: "ctrl-c", label: "^C", title: "Ctrl+C" },
@@ -66,12 +72,14 @@ const TOUCH_KEYS = [
 /**
  * An interactive terminal attached to one tmux session through the broker: keys, paste, Ctrl+C, resize
  * and tmux's scrollback (mouse on). Several viewers, here or in Terminal.app, may share a session. On a
- * coarse pointer a row of Esc/Ctrl/Tab/arrow keys shows under it.
+ * coarse pointer a row of Esc/Ctrl/Tab/arrow keys shows under it. With `expect`, every attach (the first, and each
+ * one after a lost stream) is of exactly that session: one made since under its name is refused, never shown here.
  */
 export function TerminalView({
-  session, hub = terminalHub(), loadScreen = loadXterm, autoFocus = true, reconnectDelays = RECONNECT_DELAYS,
+  session, expect = null, hub = terminalHub(), loadScreen = loadXterm, autoFocus = true, reconnectDelays = RECONNECT_DELAYS,
 }: {
   session: string;
+  expect?: ExpectedTerminal | null;
   hub?: TerminalHub | null;
   loadScreen?: () => Promise<ScreenFactory>;
   autoFocus?: boolean;
@@ -92,6 +100,7 @@ export function TerminalView({
   const reattach = useRef<(() => void) | null>(null);
   /** Attempts since the stream was last live, for reconnectDelays. */
   const attempts = useRef(0);
+  const expectHost = expect?.host ?? null, expectCreated = expect?.createdAt ?? null;
 
   useEffect(() => {
     const element = host.current;
@@ -111,6 +120,7 @@ export function TerminalView({
       screen.current = view;
       // Each attach has its own handlers; a late event of an earlier one changes nothing. A lost stream keeps the
       // screen: attaching again to the same session makes tmux redraw it, as if nothing had happened.
+      const exact = expectCreated === null ? null : { host: expectHost, createdAt: expectCreated };
       const attach = (again = false) => {
         if (disposed) return;
         const stream: TerminalAttachment = hub.attach(session, view.cols, view.rows, {
@@ -134,7 +144,7 @@ export function TerminalView({
             if (again && error.code !== "no-such-session") setPhase({ kind: "reconnecting" });
             else setPhase({ kind: "error", message: error.message });
           },
-        });
+        }, exact);
         attachment.current = stream;
       };
       reattach.current = () => {
@@ -175,11 +185,11 @@ export function TerminalView({
       screen.current = null;
       attachment.current = null;
     };
-  }, [hub, session, attempt, loadScreen, autoFocus]);
+  }, [hub, session, expectHost, expectCreated, attempt, loadScreen, autoFocus]);
 
   // Back from a lost stream: once the broker is connected again and lists the session as running, attach the same
   // screen to it. While the list is unknown this waits; a session that is gone ends here instead.
-  const canReattach = phase.kind === "reconnecting" && hubState?.broker === "connected" && liveSession(hubState, session) !== null;
+  const canReattach = phase.kind === "reconnecting" && hubState?.broker === "connected" && liveExactSession(hubState, session, expect) !== null;
   useEffect(() => {
     if (!canReattach) return;
     const delay = reconnectDelays[Math.min(attempts.current, reconnectDelays.length - 1)] ?? 0;
@@ -195,7 +205,7 @@ export function TerminalView({
     attachment.current?.input(touchKey(key, screen.current?.applicationCursor));
     screen.current?.focus();
   };
-  const gone = sessionGone(hubState, session);
+  const gone = sessionGone(hubState, session, expect);
   const shown = phase.kind === "reconnecting" && gone ? "ended" : phase.kind;
   const again = shown === "reconnecting" || (phase.kind === "attaching" && phase.again === true);
   const note = again ? "Reconnecting…"
@@ -242,27 +252,32 @@ export function TerminalView({
  * or the session no longer running. Nothing in a browser. Once the terminal shows, a broker that is only reconnecting
  * (connecting, unavailable, sessions not known yet) keeps it: the view says "Reconnecting…" and attaches again by itself.
  */
-export function TerminalPanel({ session, loadScreen, reconnectDelays }: {
+export function TerminalPanel({ session, expect = null, loadScreen, reconnectDelays }: {
   session: string;
+  /** Exactly the session to show (TerminalView): one made since under its name is not it. */
+  expect?: ExpectedTerminal | null;
   loadScreen?: () => Promise<ScreenFactory>;
   reconnectDelays?: readonly number[];
 }) {
   const state = useTerminalState();
   const [shown, setShown] = useState<string | null>(null);
   const blocker = state.native ? terminalBlocker(state) : null;
-  const live = liveSession(state, session) !== null;
+  const live = liveExactSession(state, session, expect) !== null;
+  const key = `${session}@${expect ? `${expect.host ?? ""}/${expect.createdAt}` : ""}`;
   const passing = blocker ? blocker.kind === "connecting" || blocker.kind === "server" : state.sessions === null;
-  const keep = shown === session && passing;
+  const keep = shown === key && passing;
   useEffect(() => {
-    if (live) setShown(session);
+    if (live) setShown(key);
     else if (!passing) setShown(null);
-  }, [live, passing, session]);
+  }, [live, passing, key]);
   if (!state.native) return null;
-  if (keep || (live && (!blocker || blocker.kind === "tmux"))) return <TerminalView key={session} session={session} loadScreen={loadScreen} reconnectDelays={reconnectDelays} />;
+  const view = <TerminalView key={key} session={session} expect={expect} loadScreen={loadScreen} reconnectDelays={reconnectDelays} />;
+  if (keep || (live && (!blocker || blocker.kind === "tmux"))) return view;
   if (blocker && blocker.kind !== "tmux") return <div className="term-empty"><TerminalNotice blocker={blocker} /></div>;
   if (!state.sessions) return <div className="term-empty"><TerminalNotice blocker={{ kind: "connecting", message: "Loading sessions…" }} /></div>;
   if (!liveSession(state, session)) {
     return <div className="term-empty"><p className="empty">{session} is not running.</p></div>;
   }
-  return <TerminalView key={session} session={session} loadScreen={loadScreen} reconnectDelays={reconnectDelays} />;
+  if (!live) return <div className="term-empty"><p className="empty">{session} is another session now: the one opened here ended.</p></div>;
+  return view;
 }

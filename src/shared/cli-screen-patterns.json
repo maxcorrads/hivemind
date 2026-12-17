@@ -1,6 +1,6 @@
 {
-  "$comment": "How Hivemind reads a CLI's terminal screen (docs/needs-you.md#screen-patterns): Wake up's readiness check and the broker's prompt check. The macOS build embeds this file (macos/Sources/HivemindKit/Resources links to it); src/shared/cli-screen-fixtures holds the screens the tests read with it. Bump version with every change. Words are lowercase and matched anywhere in a line, lowercased.",
-  "version": 3,
+  "$comment": "How Hivemind reads a CLI's terminal screen (docs/needs-you.md#screen-patterns): Wake up's readiness check, the broker's prompt check, and its check of a launch no agent has joined from (login rules, read for that check only). The macOS build embeds this file (macos/Sources/HivemindKit/Resources links to it); src/shared/cli-screen-fixtures holds the screens the tests read with it. Bump version with every change. Words are lowercase and matched anywhere in a line, lowercased.",
+  "version": 4,
   "bottomLines": 24,
   "characters": {
     "composerPrompts": [">", "›", "▌", "❯"],
@@ -54,7 +54,16 @@
       "about": "Older Codex's key hints" },
     { "id": "footer.mode", "kind": "footer", "cli": ["claude"],
       "texts": ["shift+tab to cycle", "accept edits on", "plan mode on", "bypass permissions on", "auto-accept"],
-      "about": "Claude Code's mode line" }
+      "about": "Claude Code's mode line" },
+    { "id": "login.not-logged-in", "kind": "login", "cli": ["claude", "codex", "cursor"], "texts": ["not logged in"],
+      "about": "Claude Code's \"Not logged in · Please run /login\" (a login it cannot read, such as a locked keychain), Codex's \"Not logged in. Run `codex login`\", Cursor's \"Not logged in\"" },
+    { "id": "login.run-login", "kind": "login", "cli": ["claude", "cursor"], "texts": ["run /login", "select login method"],
+      "about": "Claude Code's other login errors (\"Invalid API key · Please run /login\") and its login method picker; Cursor's \"Run /login first\"" },
+    { "id": "login.sign-in", "kind": "login", "cli": ["codex"],
+      "texts": ["sign in again", "sign in with chatgpt", "sign in with device code"],
+      "about": "Codex's sign-in screen, and \"Your access token could not be refreshed. Please log out and sign in again.\" Never a command's name: a shell's history shows `codex login status` above \"Logged in using ChatGPT\"" },
+    { "id": "login.log-in", "kind": "login", "cli": ["cursor"], "texts": ["press any key to log in", "please log in again", "log in first with"],
+      "about": "Cursor's \"Press any key to log in...\", \"Your stored authentication is invalid. Please log in again.\" and \"Log in first with `cursor-agent login`\": whole phrases, as \"to log in\" is in \"to log information\"" }
   ],
   "structural": [
     { "id": "menu.pointer-number", "kind": "prompt",

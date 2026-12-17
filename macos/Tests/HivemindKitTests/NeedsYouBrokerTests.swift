@@ -79,6 +79,36 @@ struct NeedsYouWireTests {
     }
   }
 
+  @Test func anExactAttachIsAnAttachExactWithACreationTimeNeverAnAttachByName() throws {
+    let decode = { (json: String) throws(BrokerProtocolError) in try BrokerRequestFrame.decode(Data(json.utf8)) }
+    let size = TerminalSize(columns: 80, rows: 24)!
+    #expect(try decode(#"{"type":"attach.exact","session":"hm-acme-atlas","cols":80,"rows":24,"createdAt":5}"#)
+      == .init(.attachExact(session: atlas, size: size, expect: BrokerSessionExpectation(host: nil, createdAt: 5))))
+    let request = BrokerRequestFrame(id: "a", .attachExact(session: atlas, size: size, expect: BrokerSessionExpectation(host: hostID, createdAt: 5)))
+    #expect(try decode(String(decoding: try request.line().dropLast(), as: UTF8.self)) == request, "it round-trips")
+    for json in [#"{"type":"attach","session":"hm-acme-atlas","cols":80,"rows":24,"createdAt":5}"#,
+                 #"{"type":"attach","session":"hm-acme-atlas","cols":80,"rows":24,"host":"\#(hostID)"}"#] {
+      #expect(throws: BrokerProtocolError.invalid("createdAt", "names one exact session: send attach.exact"), "\(json)") { try decode(json) }
+    }
+    #expect(throws: BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds")) {
+      try decode(#"{"type":"attach.exact","session":"hm-acme-atlas","cols":80,"rows":24}"#)
+    }
+    #expect(throws: BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)")) {
+      try decode(#"{"type":"attach.exact","session":"hm-acme-atlas","cols":80,"rows":24,"createdAt":5,"host":"mini.local"}"#)
+    }
+    // The page names the session it saw: Hivemind.app takes exactly host and createdAt, or nothing.
+    let attach: [String: Any] = ["type": "terminal-attach", "id": "a", "session": "hm-acme-atlas", "cols": 80, "rows": 24]
+    #expect(BridgeMessage(body: attach.merging(["expect": ["host": NSNull(), "createdAt": 5]]) { a, _ in a })
+      == .terminalAttach(id: "a", session: atlas, size: size, expect: BrokerSessionExpectation(host: nil, createdAt: 5)))
+    #expect(BridgeMessage(body: attach.merging(["expect": ["host": hostID, "createdAt": 5]]) { a, _ in a })
+      == .terminalAttach(id: "a", session: atlas, size: size, expect: BrokerSessionExpectation(host: hostID, createdAt: 5)))
+    #expect(BridgeMessage(body: attach) == .terminalAttach(id: "a", session: atlas, size: size), "without, by name as before")
+    for expect: Any in [["createdAt": 5], ["host": NSNull(), "createdAt": -1], ["host": "mini.local", "createdAt": 5],
+                        ["host": NSNull(), "createdAt": 5, "name": "hm-acme-forge"], 5] {
+      #expect(BridgeMessage(body: attach.merging(["expect": expect]) { a, _ in a }) == nil, "\(expect)")
+    }
+  }
+
   @Test func thePageAsksForAnExactKillAndAHostRetry() {
     let item = { (host: Any, createdAt: Any) -> [String: Any] in ["name": "hm-acme-atlas", "host": host, "createdAt": createdAt] }
     #expect(BridgeMessage(body: ["type": "terminal-kill-exact", "id": "k", "sessions": [item(NSNull(), 1_700_000_001_000)]])
@@ -208,6 +238,27 @@ struct NeedsYouWireTests {
     #expect(recorder.delivered.last == .error(id: "w2", code: .internal, message: TerminalBridgeRouter.throttledMessage, stream: nil))
   }
 
+  @Test @MainActor func theRouterAttachesExactlyTheSessionThePageNamesAndByNameOnlyWhenItNamesNone() {
+    let client = FakeBrokerClient()
+    let recorder = RouterRecorder()
+    let router = TerminalBridgeRouter(client: client, environment: .init(
+      home: "/Users/me", tmuxConfigPath: "/tmp/tmux.conf", now: { recorder.clock },
+      deliver: { recorder.delivered.append($0) }, openTerminals: { recorder.opened.append($0) }, scheduler: FakeScheduler()))
+    let size = TerminalSize(columns: 80, rows: 24)!, there = BrokerSessionExpectation(host: hostID, createdAt: 5)
+    router.handle(.terminalAttach(id: "a1", session: atlas, size: size, expect: there))
+    #expect(client.sent == [.attachExact(session: atlas, size: size, expect: there)])
+    client.answer(.error(code: .noSuchSession, message: "hm-acme-atlas is no longer the session you opened; nothing was attached", stream: nil))
+    #expect(recorder.delivered.last == .error(id: "a1", code: .noSuchSession,
+      message: "hm-acme-atlas is no longer the session you opened; nothing was attached", stream: nil))
+    // An older Server.app's broker does not know attach.exact: refused, never sent again as an attach by name.
+    router.handle(.terminalAttach(id: "a2", session: atlas, size: size, expect: there))
+    client.answer(.error(code: .unknownType, message: "unknown message type \"attach.exact\"", stream: nil))
+    #expect(recorder.delivered.last == .error(id: "a2", code: .unknownType, message: TerminalBridgeRouter.exactAttachUnsupported, stream: nil))
+    #expect(!client.sent.contains { if case .attach = $0 { true } else { false } })
+    router.handle(.terminalAttach(id: "a3", session: atlas, size: size))
+    #expect(client.sent.last == .attach(session: atlas, size: size), "a page that names no session's time attaches by name")
+  }
+
   @Test @MainActor func theRouterRelaysEachExactKillAndTheRetryWithThePagesIDs() {
     let client = FakeBrokerClient()
     let recorder = RouterRecorder()
@@ -262,6 +313,34 @@ struct NeedsYouBrokerTests {
       "#{&&:#{==:#{pane_id},\(pane)},#{&&:#{==:#{session_name},hm-acme-atlas},#{==:#{session_created},\(created / 1000)}}}",
       "kill-session -t \(pane) ; display-message -p hivemind-kill-killed", "display-message -p hivemind-kill-changed"]])
     #expect(h.tmux.sessions["hm-acme-atlas"] == nil)
+  }
+
+  @Test func anExactAttachShowsOnlyTheSessionWithThatCreationTimeNeverOneMadeSinceUnderItsName() async throws {
+    let h = BrokerHarness()
+    h.tmux.add("hm-acme-atlas", agent: nil)
+    await h.start()
+    let created = Int64(h.tmux.clock) * 1000
+    let (transport, connection) = await h.client()
+    let size = TerminalSize(columns: 100, rows: 30)!
+    // The page saw an earlier session of the name: the one running now replaced it, and is not attached in its place.
+    await h.send(connection, .attachExact(session: atlas, size: size, expect: BrokerSessionExpectation(host: nil, createdAt: created - 1000)),
+                 id: "a1")
+    #expect(transport.take().first == BrokerEventFrame(id: "a1", .error(code: .noSuchSession,
+      message: "hm-acme-atlas is no longer the session you opened; nothing was attached", stream: nil)))
+    #expect(h.spawner.terminals.isEmpty, "nothing attached")
+    await h.send(connection, .attachExact(session: atlas, size: size, expect: BrokerSessionExpectation(host: hostID, createdAt: created)),
+                 id: "a2")
+    #expect(errorCode(transport.take().first?.event) == .internal, "a host this broker does not have is not this Mac's session")
+    #expect(h.spawner.terminals.isEmpty)
+    await h.send(connection, .attachExact(session: atlas, size: size, expect: BrokerSessionExpectation(host: nil, createdAt: created)), id: "a3")
+    #expect(transport.take() == [BrokerEventFrame(id: "a3", .attached(stream: 1, session: atlas))])
+    let spec = try #require(h.spawner.terminals.first?.spec)
+    #expect(spec.arguments.suffix(3) == ["attach-session", "-t", "=hm-acme-atlas"] && spec.size == size)
+    // It ends: nothing to attach to.
+    h.tmux.sessions["hm-acme-atlas"] = nil
+    await h.send(connection, .attachExact(session: atlas, size: size, expect: BrokerSessionExpectation(host: nil, createdAt: created)), id: "a4")
+    #expect(errorCode(transport.take().first?.event) == .noSuchSession)
+    #expect(h.spawner.terminals.count == 1)
   }
 
   @Test func anExactKillKillsNothingWhenTheNameChangesHandsBetweenItsLookupAndItsKill() async {

@@ -20,7 +20,8 @@ import { lastConversations } from "./cli-conversations.ts";
 import { sendAgentMessage } from './agent-send.ts';
 import { parseByteRange } from "./byte-range.ts";
 import { workLabel, type DiagnosticsSnapshot } from "./diagnostics.ts";
-import { forOpenPagesNeedsYou, forOpenPagesTask } from "./open-pages.ts";
+import { forOpenPagesNeedsYou, forOpenPagesTask, forPageNeedsYou } from "./open-pages.ts";
+import { NEEDS_YOU_KINDS_HEADER } from "../shared/needs-you.ts";
 
 export type AppHooks = {
   /** Trusted listener origin for launched agents' MCP clients, never proxy/request headers. */
@@ -274,7 +275,9 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.post('/channels/:id/mute', c => c.json(hive.reads.setMuted(hive.identity.getAgent('human'), c.req.param('id'), true)));
   ui.delete('/channels/:id/mute', c => c.json(hive.reads.setMuted(hive.identity.getAgent('human'), c.req.param('id'), false)));
   // Needs you (docs/needs-you.md): what waits for Human, per project, and the threshold for disconnected sessions.
-  ui.get('/needs-you', c => c.json(forOpenPagesNeedsYou(hive.needsYou.view(hive.identity.getAgent('human')))));
+  // A page names the newer item kinds it shows; one opened before the upgrade that brought one gets the view without it.
+  ui.get('/needs-you', c => c.json(forOpenPagesNeedsYou(forPageNeedsYou(hive.needsYou.view(hive.identity.getAgent('human')),
+    c.req.header(NEEDS_YOU_KINDS_HEADER)))));
   ui.put('/needs-you/settings', async c => c.json({ settings: hive.needsYou.setSettings(hive.identity.getAgent('human'),
     await requestJson(c.req.raw)) }));
   // Supervision statistics (docs/supervision.md): what one click of Wake up came to, and the statistics themselves.

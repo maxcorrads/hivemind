@@ -40,7 +40,34 @@ struct CLIScreenPatternsTests {
       let decision = WakeScreen.decide(fixture.shown)
       #expect(decision == WakeDecision(WakeReadiness(rawValue: fixture.expect.readiness)!, rule: fixture.expect.rule), "\(name)")
       #expect(WakeScreen.promptText(fixture.shown) == (decision.readiness == .prompt ? fixture.expect.text : nil), "\(name)")
+      #expect(WakeScreen.login(fixture.shown) == fixture.expect.login, "\(name): its login problem")
     }
+  }
+
+  @Test func loginRulesAreReadApartAndDecideNoReadiness() throws {
+    var json = try JSONSerialization.jsonObject(with: Data(contentsOf: shared.appendingPathComponent("cli-screen-patterns.json"))) as! [String: Any]
+    json["words"] = (json["words"] as! [[String: Any]]).filter { $0["kind"] as? String != "login" }
+    let without = try CLIScreenPatterns.decode(try JSONSerialization.data(withJSONObject: json))
+    #expect(CLIScreenPatterns.current.words.contains { $0.kind == .login })
+    for (name, fixture) in try fixtures() {
+      #expect(WakeScreen.decide(fixture.shown, patterns: without) == WakeScreen.decide(fixture.shown), "\(name): the same readiness")
+      #expect(WakeScreen.login(fixture.shown, patterns: without) == nil, "\(name)")
+    }
+    // An agent at work that quotes such words above its composer is still ready: Wake up and the prompt check never read
+    // them. A launch check does.
+    let quoted = FakeTmux.codexScreen("").replacingOccurrences(of: "• Ran npm test", with: "• Claude said: Not logged in · Please run /login")
+    #expect(WakeScreen.decide(quoted) == WakeDecision(.ready, rule: "footer.context-left"))
+    #expect(WakeScreen.login(quoted) == ScreenLogin(rule: "login.not-logged-in", text: "• Claude said: Not logged in · Please run /login"))
+  }
+
+  @Test func aLoginProblemsWordsAreTheBottomLinesThatShowItEachOnceAndBounded() {
+    #expect(WakeScreen.login(FakeTmux.codexScreen("")) == nil)
+    #expect(WakeScreen.login("Last login: Mon Dec 14 09:12:44\nme@mac acme % ") == nil, "a shell's last login is no problem")
+    let repeated = (1...30).map { "│ Not logged in · try \($0) │" } + ["Not logged in · try 30", "Please log in again."]
+    let login = WakeScreen.login(repeated.joined(separator: "\n"))!
+    #expect(login.rule == "login.log-in", "the lowest line's rule")
+    #expect(login.text.split(separator: "\n").count == PromptCheck.maxLines && !login.text.contains("try 1\n"),
+            "the bottom lines only, borders dropped, each once, at most \(PromptCheck.maxLines)")
   }
 
   @Test func thePatternsAreDataTheReadingFollows() throws {
@@ -76,7 +103,8 @@ struct ScreenFixtureTests {
     #expect(redaction.redact("mail jane.doe@example.org now") == "xxxx xxxx@xxxxxxx.xxx now")
     #expect(redaction.redact("open https://git.internal.example/acme/pull/7") == "open xxxxx://xxxxxxx.xxx")
     #expect(redaction.redact("session 0199a213-81c0-7800-8aa1-bbab2a035a53") == "session 00000000-0000-0000-0000-000000000000")
-    #expect(redaction.redact("token hm_0123456789abcdef0123") == "xxxxx [xxx]")
+    // "key" is a word of the patterns (Cursor's "press any key to log in"): the mark stays as the checks report it.
+    #expect(redaction.redact("token hm_0123456789abcdef0123") == "xxxxx [key]")
     #expect(redaction.redact("commit 3f9a1c2e4b5d6a7f8e9d") == "xxxxxx 0x0x0x0x0x0x0x0x0x0x")
     #expect(redaction.redact("on Build Mac and work-mini.local") == "on Xxxxx Xxx and xxxx-xxxx.xxxxx")
     #expect(redaction.redact("  100% context left · 12345 tokens") == "  100% context left · 00000 tokens")

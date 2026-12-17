@@ -359,6 +359,11 @@ public enum BrokerRequest: Equatable, Sendable {
   /// Attach a new stream to a running session at this size; answered with
   /// `attached`, then `output` until `exit`.
   case attach(session: SessionName, size: TerminalSize)
+  /// Attach a new stream to exactly the session the client saw (its host and tmux creation time, as listed), as `attach`
+  /// does: answered with `attached`, or with no-such-session, attaching nothing, when it ended or another session took
+  /// its name (BrokerConnection.attachExact). A type of its own, so a broker that does not know it refuses it
+  /// (unknown-type) instead of attaching by name.
+  case attachExact(session: SessionName, size: TerminalSize, expect: BrokerSessionExpectation)
   /// Bytes typed or pasted into a stream (1–64 KiB).
   case input(stream: BrokerStreamID, data: Data)
   case resize(stream: BrokerStreamID, size: TerminalSize)
@@ -412,6 +417,7 @@ public enum BrokerRequest: Equatable, Sendable {
     case .sessionsUnsubscribe: "sessions.unsubscribe"
     case .launch: "launch"
     case .attach: "attach"
+    case .attachExact: "attach.exact"
     case .input: "input"
     case .resize: "resize"
     case .detach: "detach"
@@ -513,7 +519,22 @@ extension BrokerRequestFrame: Codable {
       }
       request = .launch(launches)
     case "attach":
+      // An attach that names a creation time or a host means one exact session: refused, never taken as an attach by name.
+      guard !c.contains(.createdAt), !c.contains(.host) else {
+        throw BrokerProtocolError.invalid("createdAt", "names one exact session: send attach.exact")
+      }
       request = .attach(session: try BrokerCoding.session(c, .session), size: try BrokerCoding.size(c, cols: .cols, rows: .rows))
+    case "attach.exact":
+      let session = try BrokerCoding.session(c, .session)
+      let size = try BrokerCoding.size(c, cols: .cols, rows: .rows)
+      let createdAt: Int64
+      do { createdAt = try c.decode(Int64.self, forKey: .createdAt) } catch {
+        throw BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds")
+      }
+      guard createdAt >= 0 else { throw BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds") }
+      let host = try BrokerCoding.optionalString(c, .host)
+      if let host, !RemoteHost.isID(host) { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
+      request = .attachExact(session: session, size: size, expect: BrokerSessionExpectation(host: host, createdAt: createdAt))
     case "input":
       let data = try BrokerCoding.data(c, .data)
       guard !data.isEmpty, data.count <= BrokerLimits.maxInputBytes else {
@@ -652,6 +673,12 @@ extension BrokerRequestFrame: Codable {
       try c.encode(session, forKey: .session)
       try c.encode(size.columns, forKey: .cols)
       try c.encode(size.rows, forKey: .rows)
+    case .attachExact(let session, let size, let expect):
+      try c.encode(session, forKey: .session)
+      try c.encode(size.columns, forKey: .cols)
+      try c.encode(size.rows, forKey: .rows)
+      try c.encode(expect.createdAt, forKey: .createdAt)
+      try c.encodeIfPresent(expect.host, forKey: .host)
     case .input(let stream, let data):
       try c.encode(stream, forKey: .stream)
       try c.encode(data, forKey: .data)

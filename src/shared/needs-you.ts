@@ -144,7 +144,34 @@ export type NeedsYouPrompt = {
   queued: number;
   session: { name: string; host: { id: string; label: string } | null; createdAt: number } | null;
 };
-export type NeedsYouItem = NeedsYouBlocked | NeedsYouQuestion | NeedsYouDisconnected | NeedsYouStalled | NeedsYouPrompt;
+/**
+ * A session the broker lists for a project whose launch no agent has joined from (docs/needs-you.md#not-joined): its
+ * CLI stopped before it joined (not logged in, a prompt, an exit), so the agent was never online and nothing else says
+ * so. `since` is when tmux created the session; `agent` the agent its launch was for (a reserved worker, or an agent
+ * resumed), null for a new agent; `session` the exact session, as a stalled agent's is; `reason` what the broker last
+ * read on its screen that says why, or null when it read nothing telling yet.
+ */
+export type NeedsYouUnjoined = {
+  kind: "unjoined"; id: string; since: number;
+  agent: Agent | null;
+  session: { name: string; host: { id: string; label: string } | null; createdAt: number };
+  reason: UnjoinedReason | null;
+};
+/**
+ * Why a launch has not joined, as the broker read it on its screen: a login problem (`login`, the CLI's own words), a
+ * prompt (`prompt`, its words), or a CLI that exited and left its shell (`exited`, no words).
+ */
+export type UnjoinedReason = { state: "login" | "prompt"; text: string } | { state: "exited"; text: null };
+/** A session no agent has joined from is listed once it is this old. */
+export const UNJOINED_AFTER_MS = 5 * MINUTE_MS;
+/**
+ * The item kinds added since pages were first served (Not joined, #536): `GET /api/ui/needs-you` lists them only to a
+ * page that names them in NEEDS_YOU_KINDS_HEADER (a comma list). A page opened before the upgrade runs the old bundle,
+ * which takes a kind it does not know for a disconnected agent's and throws on it: it gets the view without them.
+ */
+export const NEEDS_YOU_NEWER_KINDS = ["unjoined"] as const;
+export const NEEDS_YOU_KINDS_HEADER = "x-hivemind-needs-you-kinds";
+export type NeedsYouItem = NeedsYouBlocked | NeedsYouQuestion | NeedsYouDisconnected | NeedsYouStalled | NeedsYouPrompt | NeedsYouUnjoined;
 
 /** Where a prompt's words come from: Claude Code's hook through the MCP process, or the broker's read of the screen. */
 export type PromptSource = "hook" | "screen";
@@ -163,13 +190,26 @@ export const PROMPT_TEXT_LINES = 12;
 export const PROMPT_TEXT_MAX = 1000;
 
 /**
+ * A key or ticket a screen may show, as the broker's redaction knows them (macos ScreenRedaction.keys): Hivemind's
+ * session keys (`hm_`) and launch tickets (`hmc_`), and the common API keys and tokens. One a dialog wrapped at the
+ * screen's edge goes on at the start of the next line: that part, when it holds a digit, goes too.
+ */
+const SCREEN_KEY = /\b(?:hmc?_|sk-|ghp_|gho_|github_pat_|xox[abp]-|AKIA)[A-Za-z0-9_-]{6,}(?:\n(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]+)?/g;
+
+/** `text` with every key or ticket it shows (SCREEN_KEY) written `[key]`. */
+export function redactKeys(text: string): string {
+  return text.replace(SCREEN_KEY, "[key]");
+}
+
+/**
  * A prompt's words as Needs you keeps them: plain text, control and format characters dropped, each line trimmed with
- * its runs of spaces made one, empty lines dropped, at most PROMPT_TEXT_LINES lines and PROMPT_TEXT_MAX code points.
+ * its runs of spaces made one, empty lines dropped, every key or ticket written `[key]` (redactKeys: a launch's screen
+ * shows its ticket before the launch joins), at most PROMPT_TEXT_LINES lines and PROMPT_TEXT_MAX code points.
  */
 export function promptWords(text: string): string {
-  const lines = text.replace(/\r\n?/g, "\n").split(/[\n\u2028\u2029]/)
+  const lines = redactKeys(text.replace(/\r\n?/g, "\n").split(/[\n\u2028\u2029]/)
     .map(line => line.replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, " ").replace(/\s+/g, " ").trim())
-    .filter(Boolean).slice(0, PROMPT_TEXT_LINES);
+    .filter(Boolean).join("\n")).split("\n").slice(0, PROMPT_TEXT_LINES);
   const points = Array.from(lines.join("\n"));
   return points.length > PROMPT_TEXT_MAX ? `${points.slice(0, PROMPT_TEXT_MAX - 1).join("").trimEnd()}…` : points.join("");
 }
@@ -187,23 +227,43 @@ const checkedSession = z.object({
 
 /** One agent whose pane Server.app's broker should read (`GET /api/launcher/prompt-checks`). */
 export type PromptCheck = { agentId: string; session: z.infer<typeof checkedSession> };
+/**
+ * One session no agent has joined from, whose pane the broker should read for why (`GET /api/launcher/prompt-checks`,
+ * `unjoined`; docs/needs-you.md#not-joined).
+ */
+export type UnjoinedCheck = { session: z.infer<typeof checkedSession> };
+/** The answer of `GET /api/launcher/prompt-checks`: at most PROMPT_CHECK_LIMIT of each. */
+export type PromptChecks = { checks: PromptCheck[]; unjoined: UnjoinedCheck[] };
+
+const ruleId = z.string().regex(/^[a-z0-9.-]{1,64}$/);
+const readAt = z.number().int().nonnegative().safe();
 
 /**
  * What the broker found (`PUT /api/launcher/prompts`): per agent and the exact session it read, `prompt` with its words,
  * `clear` (no prompt: the CLI waits at its composer, runs a turn, or exited) or `unknown`; the rule of the screen
- * patterns that decided; and when it read the pane (Unix ms).
+ * patterns that decided; and when it read the pane (Unix ms). `unjoined`, only when the server asked for such reads:
+ * per session no agent has joined from, `login` (a login problem, with its words), `prompt` (with its words), `exited`
+ * (only a shell is left), `clear` or `unknown`.
  */
 export const promptCheckResultsSchema = z.object({
   results: z.array(z.object({
     agentId: z.string().regex(/^[A-Za-z0-9-]{1,64}$/),
     session: checkedSession,
     state: z.enum(["prompt", "clear", "unknown"]),
-    rule: z.string().regex(/^[a-z0-9.-]{1,64}$/),
+    rule: ruleId,
     text: z.string().max(8 * PROMPT_TEXT_MAX).optional(),
-    at: z.number().int().nonnegative().safe(),
+    at: readAt,
   }).strict()).max(PROMPT_CHECK_LIMIT * 2),
+  unjoined: z.array(z.object({
+    session: checkedSession,
+    state: z.enum(["login", "prompt", "exited", "clear", "unknown"]),
+    rule: ruleId,
+    text: z.string().max(8 * PROMPT_TEXT_MAX).optional(),
+    at: readAt,
+  }).strict()).max(PROMPT_CHECK_LIMIT * 2).optional(),
 }).strict();
 export type PromptCheckResult = z.infer<typeof promptCheckResultsSchema>["results"][number];
+export type UnjoinedCheckResult = NonNullable<z.infer<typeof promptCheckResultsSchema>["unjoined"]>[number];
 
 /**
  * Whether a read shows the agent's CLI waiting at its composer, by the rule that decided it

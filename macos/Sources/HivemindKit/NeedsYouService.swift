@@ -152,7 +152,8 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
     self.id = id; self.title = title; self.body = body
   }
 
-  /// An id the server makes (`blocked:<uuid>:<n>`, `host:<uuid>:<kind>:<ms>`…), short text with no control character.
+  /// An id the server makes (`blocked:<uuid>:<n>`, `host:<uuid>:<kind>:<ms>`, `unjoined:<host>/<session>@<ms>`…), short
+  /// text with no control character.
   var isValid: Bool {
     func visible(_ text: String, _ max: Int) -> Bool {
       !text.isEmpty && text.count <= max && !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
@@ -162,14 +163,16 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
   }
 
   static func isValidID(_ id: String) -> Bool {
-    let idCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:._-")
+    // `/` and `@` join a launch's host, session name and creation time (`unjoined`).
+    let idCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:._-/@")
     return !id.isEmpty && id.count <= 200 && id.unicodeScalars.allSatisfy(idCharacters.contains)
   }
 
   /// What an item is, from its id's prefix: the server knows blocked tasks, question sets, agents that are not
   /// listening (`stalled`), agents waiting at a prompt in their terminal (`prompt`) and finished jobs (`done`) from its
-  /// own state, but disconnected sessions and host problems only from what this app reports.
-  public enum Kind: String, Sendable { case blocked, question, stalled, prompt, done, disconnected, host }
+  /// own state, but disconnected sessions, launches no agent joined from (`unjoined`, Not joined) and host problems only
+  /// from what this app reports.
+  public enum Kind: String, Sendable { case blocked, question, stalled, prompt, done, disconnected, unjoined, host }
 
   static func kind(of id: String) -> Kind? {
     id.split(separator: ":", maxSplits: 1).first.flatMap { Kind(rawValue: String($0)) }
@@ -186,7 +189,8 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
 
 /// Long-polls the server's Needs you notices and presents each item once. What already waits when the app starts is
 /// only learned (Human saw it before, or will in the view), so a restart raises no old notice: blocked tasks, question
-/// sets, agents that are not listening, agents waiting at a prompt and finished jobs from the first answer, disconnected sessions and host problems from the first answer in which the
+/// sets, agents that are not listening, agents waiting at a prompt and finished jobs from the first answer;
+/// disconnected sessions and launches no agent joined from, and host problems, from the first answer in which the
 /// server holds this app's session list or host catalog (until then their absence is no evidence). Every item that
 /// appears after that is presented once, also across server restarts. An item that leaves the server's list of all
 /// that waits is withdrawn; one of a kind the server cannot know yet is kept.
@@ -271,7 +275,7 @@ public final class NeedsYouNotices {
 
   private func receive(_ answer: Answer) {
     var known: Set<NeedsYouNotice.Kind> = [.blocked, .question, .stalled, .prompt, .done]
-    if answer.sessionsKnown { known.insert(.disconnected) }
+    if answer.sessionsKnown { known.formUnion([.disconnected, .unjoined]) }
     if answer.hostsKnown { known.insert(.host) }
     let learning = known.subtracting(baselined)
     let active = answer.active.filter(NeedsYouNotice.isValidID)

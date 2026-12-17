@@ -30,8 +30,10 @@ public enum BridgeMessage: Equatable, Sendable {
   case terminalLaunch(id: String?, launches: [TerminalSessionLaunch], openInTerminal: Bool)
   /// Open a Terminal.app window attached to a running session.
   case terminalOpen(session: SessionName)
-  /// Attach an in-page terminal; answered with terminal-attached (or terminal-error).
-  case terminalAttach(id: String?, session: SessionName, size: TerminalSize)
+  /// Attach an in-page terminal; answered with terminal-attached (or terminal-error). With `expect` (the session's host,
+  /// or null for this Mac, and its creation time, as the page saw it listed), only that exact session is attached: one
+  /// that ended or was made again under its name since is refused with no-such-session.
+  case terminalAttach(id: String?, session: SessionName, size: TerminalSize, expect: BrokerSessionExpectation? = nil)
   case terminalInput(stream: BrokerStreamID, data: Data)
   case terminalResize(stream: BrokerStreamID, size: TerminalSize)
   case terminalDetach(stream: BrokerStreamID)
@@ -129,7 +131,14 @@ public enum BridgeMessage: Equatable, Sendable {
     case "terminal-attach":
       guard let id = Self.requestID(object["id"]), let session = Self.session(object["session"]),
             let size = Self.size(object) else { return nil }
-      self = .terminalAttach(id: id, session: session, size: size)
+      var expect: BrokerSessionExpectation?
+      if let value = object["expect"] {
+        // Exactly host (a host id, or null for this Mac) and createdAt (Unix ms).
+        guard let fields = value as? [String: Any], Set(fields.keys) == ["host", "createdAt"], let host = Self.host(fields["host"]),
+              let createdAt = Self.timestamp(fields["createdAt"]) else { return nil }
+        expect = BrokerSessionExpectation(host: host, createdAt: createdAt)
+      }
+      self = .terminalAttach(id: id, session: session, size: size, expect: expect)
     case "terminal-input":
       guard let stream = Self.stream(object["stream"]), let encoded = object["data"] as? String,
             encoded.utf8.count <= (BrokerLimits.maxInputBytes / 3 + 1) * 4,

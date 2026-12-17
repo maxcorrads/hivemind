@@ -165,9 +165,9 @@ public final class TerminalBridgeRouter {
       guard openThrottle.allow(at: environment.now()) else { return throttled(id: nil) }
       begin()
       open(session)
-    case .terminalAttach(let id, let session, let size):
+    case .terminalAttach(let id, let session, let size, let expect):
       begin()
-      attach(id: id, session: session, size: size)
+      attach(id: id, session: session, size: size, expect: expect)
     case .terminalInput(let stream, let data):
       guard streams.contains(stream) else { return }
       client.send(.input(stream: stream, data: data), reply: nil)
@@ -350,18 +350,29 @@ public final class TerminalBridgeRouter {
     }
   }
 
-  private func attach(id: String?, session: SessionName, size: TerminalSize) {
+  /// An attach by name, or with `expect` of exactly that session (`attach.exact`): never one made since under its name.
+  private func attach(id: String?, session: SessionName, size: TerminalSize, expect: BrokerSessionExpectation?) {
     let page = page
-    client.send(.attach(session: session, size: size)) { [weak self] event in
+    let request: BrokerRequest = expect.map { .attachExact(session: session, size: size, expect: $0) } ?? .attach(session: session, size: size)
+    client.send(request) { [weak self] event in
       guard let self else { return }
       if case .attached(let stream, _) = event {
         // Attached for a page that is gone: nobody will ever detach it.
         guard self.page == page else { return self.client.send(.detach(stream: stream), reply: nil) }
         self.streams.insert(stream)
       }
-      if self.page == page { self.deliver(BridgeTerminalEvent(BrokerEventFrame(event), id: id)) }
+      guard self.page == page else { return }
+      // An older Hivemind Server.app's broker does not know attach.exact: refused, with words that say why.
+      if expect != nil, case .error(.unknownType, _, _) = event {
+        return self.deliver(.error(id: id, code: .unknownType, message: Self.exactAttachUnsupported, stream: nil))
+      }
+      self.deliver(BridgeTerminalEvent(BrokerEventFrame(event), id: id))
     }
   }
+
+  /// An older Hivemind Server.app's broker refused attach.exact.
+  public nonisolated static let exactAttachUnsupported =
+    "Hivemind Server.app is too old to show exactly this session: update it, or open the session from the Terminals sheet"
 
   private func kill(id: String?, session: SessionName) {
     let page = page
