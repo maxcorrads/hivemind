@@ -84,7 +84,10 @@ export class InboxReader {
    * The `estimate` of each of `actors`, as `estimate` gives it, in a few statements rather than a few per agent (the
    * activity sweep; docs/needs-you.md, "Which mail"). The first reads every agent's cursor and delivery under way, and
    * picks the messages of its channels after that cursor from the channel index alone, up to one scan window
-   * (WAIT_SCAN_MAX). Fewer than that are all the agent's messages: an agent with none has nothing queued, and the
+   * (WAIT_SCAN_MAX): its memberships first, then each channel's messages after the cursor. CROSS JOIN keeps that order
+   * whatever the statistics say: walking the seqs after the cursor instead, with the membership correlated to the agent,
+   * would read every other channel's chatter, and look the membership up again for each message. In no order (the count
+   * needs none). Fewer than a window are all the agent's messages: an agent with none has nothing queued, and the
    * headers of the others' are read together, for as many agents as `maxRows` headers hold. An agent with a window or
    * more is read on its own, as `estimate` reads it: there the rows cost, not the statement, and no statement reads
    * more headers than one agent's estimate may. The newest seq is read once, when such a read stopped at `maxRows`.
@@ -95,8 +98,8 @@ export class InboxReader {
     const byId = new Map(actors.map(actor => [actor.id, actor]));
     const window = Math.min(WAIT_SCAN_MAX, maxRows);
     const inboxes = this.db.prepare(`SELECT a.id, a.inbox_cursor AS cursor,
-        (SELECT json_group_array(seq) FROM (SELECT seq FROM messages WHERE seq > a.inbox_cursor
-          AND channel_id IN (SELECT channel_id FROM channel_members WHERE agent_id = a.id) LIMIT ?)) AS seqs,
+        (SELECT json_group_array(seq) FROM (SELECT mail.seq FROM channel_members cm CROSS JOIN messages mail
+          WHERE cm.agent_id = a.id AND mail.channel_id = cm.channel_id AND mail.seq > a.inbox_cursor LIMIT ?)) AS seqs,
         (SELECT d.seqs FROM inbox_deliveries d WHERE d.agent_id = a.id AND d.acknowledged_at IS NULL
           AND d.superseded_by IS NULL) AS reserved
       FROM agents a WHERE a.id IN (SELECT value FROM json_each(?))`).all(window, JSON.stringify([...byId.keys()])) as

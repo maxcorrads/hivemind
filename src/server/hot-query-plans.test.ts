@@ -6,7 +6,7 @@ import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { Hive } from "./hive.ts";
-import { queryPlan } from "./test-fixtures.ts";
+import { queryPlan, seedChannels, seedMessageBacklog } from "./test-fixtures.ts";
 
 // #478: the statements the server runs on every sweep, snapshot and page read through their indexes. Each plan is of
 // the statement the service itself prepared, so a query edited out of its index's shape fails here.
@@ -117,11 +117,26 @@ test("#540: the activity sweep picks every inbox's messages together from the ch
   const calls = statements(t, hive, () => { hive.activity.sweep(); });
   const inboxes = planOf(hive, calls, "json_group_array(seq)");
   assert.match(inboxes, /SEARCH a USING INDEX sqlite_autoindex_agents_1 \(id=\?\)/);
-  assert.match(inboxes, /SEARCH channel_members USING COVERING INDEX idx_channel_members_agent_channel \(agent_id=\?\)/);
-  assert.match(inboxes, /SEARCH messages USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)/);
+  assert.match(inboxes, /SEARCH cm USING COVERING INDEX idx_channel_members_agent_channel \(agent_id=\?\)/);
+  assert.match(inboxes, /SEARCH mail USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)/);
   assert.match(inboxes, /SEARCH d USING INDEX inbox_agent_receipts \(agent_id=\? AND acknowledged_at=\?\)/);
   assert.doesNotMatch(inboxes, /TEMP B-TREE/, "a window is picked in index order, never sorted");
   const headers = planOf(hive, calls, "WITH actors AS MATERIALIZED");
   assert.match(headers, /SEARCH mail USING INTEGER PRIMARY KEY \(rowid=\?\)/);
   assert.doesNotMatch(headers, /SCAN (?:messages|mail)\b/);
+});
+
+test("#540: with a hive's statistics and others' chatter after every cursor, each inbox is still picked from its channels' index", t => {
+  const { hive, brain, worker } = setup(t);
+  hive.messages.postMessage(brain.agent, { channel: hive.channels.openDm(brain.agent, worker.name).id, body: "One more thing." });
+  // A busy channel nobody swept is in, all of it after every cursor. Analyzed, the seq range looks cheaper to SQLite than
+  // one agent's channels, and a membership looked up per message would read it all, for every agent.
+  const [noise] = seedChannels(hive, [{ name: "noise", projectId: brain.agent.projectId!, createdBy: brain.agent.id, members: [] }]);
+  seedMessageBacklog(hive, { channelId: noise!, authorId: brain.agent.id, count: 20_000, idPrefix: "noise-" });
+  hive.storage.analyze(["agents", "channel_members", "messages", "inbox_deliveries"], 100_000);
+  const calls = statements(t, hive, () => { hive.activity.sweep(); });
+  const inboxes = planOf(hive, calls, "json_group_array(seq)");
+  assert.match(inboxes, /SEARCH cm USING COVERING INDEX idx_channel_members_agent_channel \(agent_id=\?\)\n.*SEARCH mail USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)/,
+    "each agent's memberships, then each channel's messages after its cursor");
+  assert.doesNotMatch(inboxes, /rowid>|CORRELATED LIST SUBQUERY/);
 });

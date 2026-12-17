@@ -23,9 +23,9 @@ function fixture() {
   const logged: RecordAgentLifecycleEvent[] = [];
   const make = () => new AgentActivityService({
     identity: { getAgent: () => agent, listAgents: () => [agent] },
-    delivery: { queuedCount: () => queued, queuedCountsOf: agents => new Map(agents.map(({ id }) => [id, queued])) },
+    delivery: { queuedCountsOf: agents => new Map(agents.map(({ id }) => [id, queued])) },
     launcherQueue: { launchPresence: () => launch },
-    bus: { emit: (_type, value) => { published.push(value); } },
+    bus: { emit: (_type, value) => { published.push(value); }, get published() { return published.length; } },
     lifecycleLog: { record: input => { logged.push(input); return { ...input, at: input.at ?? START, seq: logged.length }; } },
   });
   const activity = make();
@@ -474,10 +474,9 @@ test("the sweep counts every queue once, then only those of agents whose activit
   const queued = new Map([[present.id, 1], [offline.id, 4], [silent.id, 5], [pending.id, 6]]);
   const activity = new AgentActivityService({
     identity: { getAgent: id => agents.find(agent => agent.id === id)!, listAgents: () => agents },
-    delivery: { queuedCount: () => assert.fail("the sweep counts the queues together"),
-      queuedCountsOf: list => new Map(list.map(({ id }) => { counted.push(id); return [id, queued.get(id) ?? 0]; })) },
+    delivery: { queuedCountsOf: list => new Map(list.map(({ id }) => { counted.push(id); return [id, queued.get(id) ?? 0]; })) },
     launcherQueue: { launchPresence: () => null },
-    bus: { emit: () => {} },
+    bus: { emit: () => {}, published: 0 },
   });
   // The first sweep (as after a server start: nothing observed yet) counts every brain's and worker's queue, whatever
   // its presence, so mail already waiting dates from it.
@@ -499,34 +498,60 @@ test("the sweep counts every queue once, then only those of agents whose activit
     turnEnded: false });
 });
 
-test("#540: a queue that changes while the sweep publishes the agents before it is counted again, as it then stands", () => {
+test("#540: what a listener changes while the sweep publishes an agent, the agents after it are read and counted as it left them", () => {
   const base = { seniority: "mid", focus: null, online: true, lastSeenAt: START, createdAt: START, projectId: "project-1", project: "acme" } as const;
-  const first: Agent = { ...base, id: "first", name: "First", role: "worker" };
-  const second: Agent = { ...base, id: "second", name: "Second", role: "worker" };
-  const queued = new Map([[first.id, 0], [second.id, 0]]);
-  const recounted: string[] = [];
-  let sweeping = false;
+  const [first, second, third] = ["first", "second", "third"].map((id): Agent => ({ ...base, id, name: id, role: "worker" }));
+  let roster = [first!, second!, third!];
+  const removed = new Map<string, Agent>();
+  const queued = new Map(roster.map(agent => [agent.id, 0]));
+  const reads: string[] = [];
+  const published: Agent[] = [];
+  let delivered = 0;
+  /** What a listener of the next `agent` event does: it runs once, as the bus delivers that event. */
+  let listener: (() => void) | null = null;
   const activity: AgentActivityService = new AgentActivityService({
-    identity: { getAgent: id => [first, second].find(agent => agent.id === id)!, listAgents: () => [first, second] },
-    delivery: {
-      queuedCount: id => { recounted.push(id); return queued.get(id)!; },
-      queuedCountsOf: list => new Map(list.map(({ id }) => [id, queued.get(id)!])),
-    },
-    launcherQueue: { launchPresence: () => null },
-    bus: { emit: (_type, agent) => {
-      // Mail for the second agent commits while the sweep publishes the first (a listener posts it).
-      if (!sweeping || agent.id !== first.id || queued.get(second.id)) return;
-      queued.set(second.id, 3);
-      activity.queueChanged(second.id, 3, START);
+    identity: { getAgent: id => removed.get(id) ?? roster.find(agent => agent.id === id)!,
+      listAgents: () => { reads.push("roster"); return [...roster]; } },
+    delivery: { queuedCountsOf: list => {
+      reads.push(`count ${list.map(agent => agent.id).join(" ")}`);
+      return new Map(list.map(({ id }) => [id, queued.get(id)!]));
     } },
+    launcherQueue: { launchPresence: () => null },
+    bus: { emit: (_type, agent) => { delivered++; published.push(agent); const run = listener; listener = null; run?.(); },
+      get published() { return delivered; } },
   });
-  sweeping = true;
+
+  // Mail for the second agent commits while the sweep publishes the first (its first publication: a listener posts it).
+  listener = () => { queued.set(second!.id, 3); activity.queueChanged(second!.id, 3, START); };
   activity.sweep(START);
-  assert.deepEqual(recounted, [second.id], "only the queue that moved is read again");
-  assert.equal(activity.listenedSince(second, START), false, "its three queued messages stand: the count read before them does not");
+  assert.deepEqual(reads.splice(0), ["roster", "count first second third", "roster", "count second third"],
+    "the agents after the first are read and counted again, together");
+  assert.equal(activity.listenedSince(second!, START), false, "its three queued messages stand: the count read before them does not");
+  // Nothing else published: one roster read, one count.
   activity.sweep(START + 15_000);
-  assert.deepEqual(recounted, [second.id], "the next sweep counts them together again");
-  assert.equal(activity.listenedSince(second, START), false);
+  assert.deepEqual(reads.splice(0), ["roster", "count first second third"]);
+  assert.equal(activity.listenedSince(second!, START), false);
+
+  // The first agent's work goes quiet as the second works on; the second is removed while the sweep publishes the first.
+  const at = START + ACTIVITY_ACTION_GRACE_MS + 30_000;
+  activity.action(first!.id, START + 15_000);
+  for (const agent of roster) agent.lastSeenAt = at;
+  activity.action(second!.id, at - 1);
+  assert.equal(activity.forAgent(second!, undefined, at).state, "working");
+  queued.set(second!.id, 4);
+  published.length = 0;
+  listener = () => {
+    removed.set(second!.id, { ...second!, online: false, removedAt: at });
+    roster = roster.filter(agent => agent.id !== second!.id);
+    queued.set(second!.id, 0);
+    delivered++; // The removal publishes its own event.
+  };
+  activity.sweep(at);
+  assert.deepEqual(reads.splice(0), ["roster", "count first second third", "roster", "count second third"]);
+  assert.deepEqual(published.map(agent => [agent.id, agent.removedAt]), [[first!.id, undefined], [second!.id, at]],
+    "the second is published removed, as it now is, not as the sweep first read it");
+  assert.equal(activity.forAgent(removed.get(second!.id)!, undefined, at).state, "offline");
+  assert.equal(activity.listenedSince(second!, at), true, "with no mail left: its memberships went with it");
 });
 
 test("#540: the activity sweep reads the roster and every inbox in the same few statements for 3 agents as for 24", t => {

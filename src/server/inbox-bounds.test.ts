@@ -8,8 +8,8 @@ import { INBOX_BATCH_MAX } from "./inbox-delivery.ts";
 import { ADDRESSED_SCAN_MAX, InboxReader } from "./inbox-reader.ts";
 import { waitWireBytes } from "./wait-format.ts";
 import { waitUntilMail } from "../mcp/wait-loop.ts";
-import { countRows, executedStatements, failWrites, inboxCursor, markInboxRead, markLegacyStorage, queryPlan, seedAgedInboxReceipts, seedChannels, seedMessages,
-  updateRows } from "./test-fixtures.ts";
+import { countRows, executedStatements, failWrites, inboxCursor, markInboxRead, markLegacyStorage, queryPlan, seedAgedInboxReceipts, seedChannels,
+  seedMessageBacklog, seedMessages, updateRows } from "./test-fixtures.ts";
 import { BODY_MAX, WAIT_MAIL_CAP, WAIT_MAX_BYTES, WAIT_SCAN_MAX, WAIT_NEXT, type QueueEstimate, type WaitResult } from "../shared/types.ts";
 
 function fixture(t: TestContext, role: "brain" | "worker" = "brain") {
@@ -405,6 +405,50 @@ test("#540: the estimates of many agents read together are each agent's own esti
     assert.ok(maxRows === ADDRESSED_SCAN_MAX ? batches === 1 : batches >= 2 && batches < 6, `${batches} statements`);
   }
   assert.deepEqual(reader.estimates([], ADDRESSED_SCAN_MAX), new Map());
+});
+
+test("#540: estimates read together stop where a window and maxRows end, and leave early receipts out, by counts of their own", async t => {
+  const f = fixture(t, "worker");
+  const { hive } = f, writer = f.writer.agent;
+  // Early receipts: the urgent tail of the reader's first delivery, acknowledged before the mail ahead of it.
+  const normal = f.bulk(20);
+  f.bulk(1, "look here", f.dm.id, "chat", [f.reader.agent.id]);
+  f.bulk(1, "clear context", f.dm.id, "control");
+  const first = await f.wait();
+  assert.equal(first.delivery!.messageSeqs.length, WAIT_MAIL_CAP);
+  f.ack(first);
+  assert.equal(countRows(hive, "inbox_early_receipts"), 2);
+  const [under, full, over, flood, newest] = Array.from({ length: 5 },
+    () => hive.identity.join({ role: "worker", seniority: "mid", project: writer.project! }).agent);
+  for (const agent of [under, full, over, flood, newest]) markInboxRead(hive, agent!.id);
+  const backlog = (agent: { name: string }, count: number) => seedMessageBacklog(hive,
+    { channelId: hive.channels.openDm(writer, agent.name).id, authorId: writer.id, count, idPrefix: `${agent.name}-` });
+  backlog(under!, WAIT_SCAN_MAX - 1);
+  backlog(full!, WAIT_SCAN_MAX);
+  backlog(over!, WAIT_SCAN_MAX + 1);
+  backlog(flood!, ADDRESSED_SCAN_MAX + 1);
+  // Last: the newest message of the hive ends this one's window.
+  backlog(newest!, WAIT_SCAN_MAX);
+  const agents = [f.reader.agent, under!, full!, over!, flood!, newest!].map(agent => hive.identity.getAgent(agent.id));
+  const reader = new InboxReader(hive.db, hive.inbox, hive.notifications, 0);
+  const remaining = normal.length - (WAIT_MAIL_CAP - 2);
+  assert.deepEqual(reader.estimates(agents, WAIT_SCAN_MAX), new Map([
+    [f.reader.agent.id, { atLeast: remaining, exact: true }],
+    [under!.id, { atLeast: WAIT_SCAN_MAX - 1, exact: true }],
+    // A full window that ends short of the newest message only bounds the count, whatever lies beyond it.
+    [full!.id, { atLeast: WAIT_SCAN_MAX, exact: false }],
+    [over!.id, { atLeast: WAIT_SCAN_MAX, exact: false }],
+    [flood!.id, { atLeast: WAIT_SCAN_MAX, exact: false }],
+    [newest!.id, { atLeast: WAIT_SCAN_MAX, exact: true }],
+  ]));
+  assert.deepEqual(reader.estimates(agents, ADDRESSED_SCAN_MAX), new Map([
+    [f.reader.agent.id, { atLeast: remaining, exact: true }],
+    [under!.id, { atLeast: WAIT_SCAN_MAX - 1, exact: true }],
+    [full!.id, { atLeast: WAIT_SCAN_MAX, exact: true }],
+    [over!.id, { atLeast: WAIT_SCAN_MAX + 1, exact: true }],
+    [flood!.id, { atLeast: ADDRESSED_SCAN_MAX, exact: false }],
+    [newest!.id, { atLeast: WAIT_SCAN_MAX, exact: true }],
+  ]));
 });
 
 test("queue lower bound excludes pending and early-confirmed messages", async t => {

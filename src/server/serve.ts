@@ -5,7 +5,7 @@ import type { Socket } from "node:net";
 import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import { getRequestListener } from "@hono/node-server";
-import { DEFAULT_PORT, HiveError, type Agent, type Message } from "../shared/types.ts";
+import { DEFAULT_PORT, HiveError, PRESENCE_IDLE_MS, type Agent, type Message } from "../shared/types.ts";
 import { createRealtimeStream } from "../shared/realtime-client.ts";
 import { Hive } from "./hive.ts";
 import type { HiveEvents } from "./hive-events.ts";
@@ -35,9 +35,12 @@ type ForwardedEvent = (typeof FORWARDED_EVENTS)[number];
 const NEEDS_YOU_INPUTS = new Set<ForwardedEvent>(["question", "agent", "channel", "project", "task", "job", "channel-archive"]);
 /** How long a burst of those events is gathered before one recomputation. */
 const NEEDS_YOU_COALESCE_MS = 200;
-/** How often the server sweeps presence, expired launches and activity, then Needs you (docs/diagnostics.md#sweeps). */
+/**
+ * How often the server sweeps presence, expired launches and activity, then Needs you (docs/diagnostics.md#sweeps):
+ * a round starts this long after the one before it started, plus the time its sweeps took.
+ */
 export const SWEEP_INTERVAL_MS = 15_000;
-/** The pause between two of those sweeps: each runs in its own turn of the event loop. */
+/** The pause between two sweeps of a round, from the end of one to the start of the next: each runs in its own turn. */
 export const SWEEP_STAGGER_MS = 1_000;
 
 /** A brain that can no longer decide the authorization requests left to it (docs/authorization-rules.md#brain-approves). */
@@ -198,24 +201,39 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
   escalateRequests();
   // Needs you also changes with time alone: a disconnected agent passes its threshold, a host problem its grace period,
   // an authorization request its brain did not decide in time (or whose brain went offline) escalates to Human.
-  // The sweeps run in this order, SWEEP_STAGGER_MS apart, each in its own turn of the event loop: in one turn their
-  // blocks would add up to one stall, and nothing else could run between them (docs/diagnostics.md#sweeps).
+  // The sweeps run in this order, each in its own turn of the event loop: in one turn their blocks would add up to one
+  // stall, and nothing else could run between them (docs/diagnostics.md#sweeps). One timer at a time, set when a sweep
+  // ends: SWEEP_STAGGER_MS to the next of the round, the rest of SWEEP_INTERVAL_MS to the next round. So a round ends
+  // before another starts, and a timer that fired late (a blocked event loop) never runs two sweeps in one turn.
+  // The presence and launch-queue sweeps expire reservations by the same time, the round's: one that runs out between
+  // them is left to the next round's presence sweep, as when both ran in one turn.
+  let roundAt = 0;
   const sweeps = [
-    () => runWork("presence sweep", () => hive.identity.sweepPresence()),
-    () => runWork("launch queue sweep", () => hive.launcherQueue.sweepExpired()),
-    () => { runWork("activity sweep", () => hive.activity.sweep()); escalateRequests(); refreshNeedsYou(); },
+    () => { roundAt = Date.now(); runWork("presence sweep", () => hive.identity.sweepPresence(PRESENCE_IDLE_MS, roundAt)); },
+    () => runWork("launch queue sweep", () => hive.launcherQueue.sweepExpired(roundAt)),
+    () => {
+      runWork("activity sweep", () => hive.activity.sweep());
+      // A stop during the sweep (one of the listeners of what it published) ends the round there.
+      if (!closing) escalateRequests();
+      if (!closing) refreshNeedsYou();
+    },
   ];
   let nextSweep: ReturnType<typeof setTimeout> | null = null;
-  const sweepFrom = (step: number) => {
-    nextSweep = null;
-    sweeps[step]!();
-    if (step + 1 === sweeps.length) return;
-    nextSweep = setTimeout(() => sweepFrom(step + 1), SWEEP_STAGGER_MS);
+  const sweepAfter = (delay: number, step: number) => {
+    if (closing) return;
+    nextSweep = setTimeout(() => {
+      nextSweep = null;
+      if (closing) return;
+      try {
+        sweeps[step]!();
+      } finally {
+        const next = (step + 1) % sweeps.length;
+        sweepAfter(next ? SWEEP_STAGGER_MS : SWEEP_INTERVAL_MS - (sweeps.length - 1) * SWEEP_STAGGER_MS, next);
+      }
+    }, delay);
     nextSweep.unref();
   };
-  // A round still under way when the next is due (sweeps that took most of the period) ends before another starts.
-  const sweep = setInterval(() => { if (!nextSweep) sweepFrom(0); }, SWEEP_INTERVAL_MS);
-  sweep.unref();
+  sweepAfter(SWEEP_INTERVAL_MS, 0);
   const heartbeat = setInterval(() => heartbeatClients(clients, responsive), WS_HEARTBEAT_MS);
   heartbeat.unref();
   const stopMaintenance = startMaintenance(hive, { retentionDays: retention });
@@ -256,8 +274,8 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
       target.listening ? closeHttp(target) : listening.then(() => closeHttp(target), () => undefined);
     const httpClosed = Promise.all([closeListening(server, humanReady),
       ...(agentServer ? [closeListening(agentServer, agentReady)] : [])]);
-    clearInterval(sweep);
     if (nextSweep) clearTimeout(nextSweep);
+    nextSweep = null;
     clearInterval(heartbeat);
     if (needsYouTimer) clearTimeout(needsYouTimer);
     stopMaintenance();

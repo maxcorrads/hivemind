@@ -77,6 +77,8 @@ export type IdentityServiceDeps = Core & {
     source: 'server' }): unknown };
   /** A claimed worker's tasks stop waiting for its launch in each open job's status (docs/needs-you.md#jobs). */
   readonly jobStatus?: { workerJoined(workerId: string): void };
+  /** An agent gone offline waits at no prompt Hivemind can vouch for (docs/needs-you.md#waiting-at-its-terminal). */
+  readonly activity?: { wentOffline(agentId: string): void };
 };
 
 /**
@@ -511,7 +513,10 @@ export class IdentityService implements AgentDirectory {
     this.db.prepare(
       `UPDATE agents SET last_seen_at = ?, online = ? WHERE id = ?`,
     ).run(at, wanted, agentId);
-    if (stateChanged) this.deps.storage.afterCommit(() => this.deps.bus.emit("agent", this.getAgent(agentId)));
+    if (stateChanged) this.deps.storage.afterCommit(() => {
+      if (!online) this.deps.activity?.wentOffline(agentId);
+      this.deps.bus.emit("agent", this.getAgent(agentId));
+    });
   }
 
   setOffline(agentId: string) {
@@ -522,11 +527,14 @@ export class IdentityService implements AgentDirectory {
   /**
    * Marks idle brains/workers offline; an agent blocked in a wait counts as present. An idle agent keeps its real last
    * contact: the sweep saw nothing of it, so last_seen_at stays when it was last heard from (Needs you measures how
-   * long an agent has been disconnected from it, also across a server that slept or restarted).
+   * long an agent has been disconnected from it, also across a server that slept or restarted). Reservations expire by
+   * `at` too: the server's launch-queue sweep, a turn later, expires launches by the same time (docs/diagnostics.md#sweeps).
+   * An agent it marks offline forgets then the prompt it was known to wait at, not at the next activity sweep: a
+   * heartbeat in between would bring that prompt back (docs/needs-you.md#waiting-at-its-terminal).
    */
-  sweepPresence(maxIdleMs = PRESENCE_IDLE_MS) {
-    this.expireReservations();
-    const cutoff = now() - maxIdleMs;
+  sweepPresence(maxIdleMs = PRESENCE_IDLE_MS, at = now()) {
+    this.expireReservations(at);
+    const cutoff = at - maxIdleMs;
     const rows = this.db.prepare(
       `SELECT id FROM agents WHERE role != 'human' AND online = 1 AND last_seen_at < ? AND removed_at IS NULL AND archived_at IS NULL`,
     ).all(cutoff) as { id: string }[];
@@ -536,7 +544,10 @@ export class IdentityService implements AgentDirectory {
         continue;
       }
       const expired = this.db.prepare("UPDATE agents SET online = 0 WHERE id = ? AND online = 1").run(r.id);
-      if (Number(expired.changes) > 0) this.deps.storage.afterCommit(() => this.deps.bus.emit("agent", this.getAgent(r.id)));
+      if (Number(expired.changes) > 0) this.deps.storage.afterCommit(() => {
+        this.deps.activity?.wentOffline(r.id);
+        this.deps.bus.emit("agent", this.getAgent(r.id));
+      });
     }
   }
 
