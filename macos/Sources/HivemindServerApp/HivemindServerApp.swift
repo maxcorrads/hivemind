@@ -42,13 +42,15 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.needsYou.start()
     model.sessionReport.serverChanged()
     model.backups.start()
+    model.backupReport.serverChanged()
     model.promptWatch.start()
     model.pullRequests.serverChanged()
   }
 
-  /// hivemind-server://start from Hivemind.app's connect screen, and
-  /// hivemind-server://hosts-log from Needs you's host card. Anything else is
-  /// ignored (ServerAppURLCommand).
+  /// hivemind-server://start from Hivemind.app's connect screen,
+  /// hivemind-server://hosts-log from Needs you's host card and
+  /// hivemind-server://backups from its backup card. Anything else is ignored
+  /// (ServerAppURLCommand).
   @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
     guard let string = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
           let command = ServerAppURLCommand(string: string) else { return }
@@ -58,6 +60,8 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
       if launched { model.start() }
     case .hostsLog:
       model.showHostsLog()
+    case .backups:
+      model.showBackups()
     }
   }
 
@@ -73,6 +77,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.usage.stop()
     model.needsYou.stop()
     model.sessionReport.stop()
+    model.backupReport.stop()
     model.promptWatch.stop()
     model.pullRequests.stop()
     model.terminals.stop()
@@ -130,6 +135,12 @@ private struct ServerMenu: View {
     Text(model.terminalsStatus.title)
     if let hosts = model.hosts.summary { Text(hosts) }
     ForEach(model.backupLines, id: \.self) { Text($0) }
+    // While the backups fail: run one at once, once the folder is fixed, and the folder itself.
+    if model.backupFailing {
+      Button("Try Backup Again") { model.retryBackup() }
+        .disabled(!model.canRetryBackup)
+      Button("Show Backups in Finder") { model.showBackups() }
+    }
     Divider()
     Button("Open Hivemind") { model.openHivemind() }
       .keyboardShortcut("o")

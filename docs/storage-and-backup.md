@@ -90,9 +90,20 @@ it ran.
 
 **Log and menu.** Each result is a `[backup]` line in the server log (**Show Logs**): `saved <folder> (size, seconds)`,
 `due; waiting for a quiet hive`, `failed: <reason>; next try in 60 minutes`, or `cancelled`. The Hivemind Server menu
-shows **Last backup: Today at 03:12** (or **Backing up…**, or **none yet**), **Backup failed: <reason>** until the next
-backup succeeds, and **Could not remove N old backups** while older backups beyond the last 7 could not be removed.
-**Data Folder → Show Backups in Finder** opens the backups folder.
+shows **Last backup: Today at 03:12** (or **Backing up…**, or **none yet**), **Backup failed: <reason>** with what to do
+until the next backup succeeds, and **Could not remove N old backups** while older backups beyond the last 7 could not
+be removed. **Data Folder → Show Backups in Finder** opens the backups folder.
+
+**When backups fail.** A failure is shown where you look, not only in the log, and stays until a backup succeeds: in
+the menu, and in [Needs you](needs-you.md#backup) as a **Backup** card with a macOS notification, once while the
+backups keep failing. Each says why and what to do. A backups folder that already holds other files (the default
+`~/.hivemind-backups` used by something else, say) is refused on every run, so no backup is made until you empty it:
+the menu reads **Backup failed: ~/.hivemind-backups holds other files** and **Empty it (move its files elsewhere),
+then Try Backup Again**. A folder that cannot be one (a symbolic link, a file, another user's) asks you to replace it
+with an empty folder of your own; any other failure gives the command's reason, and is tried again an hour later. While
+the backups fail, the menu offers **Try Backup Again**, which runs a backup at once (on a busy hive too), and **Show
+Backups in Finder**. Hivemind Server tells the server whether its backups fail over the launcher channel
+([What Server.app reports](needs-you.md#what-serverapp-reports)); the times and the reason are kept in memory only.
 
 **Protect the backups** as you protect the data folder: they hold private messages and agent token hashes. An agent's
 file upload (`send` with `file`, or `hivemind send --file`) refuses every file under the backups folder of its server's data folder and of `~/.hivemind`, and the
@@ -112,7 +123,10 @@ an earlier run marked as a backups folder. It refuses a symlink, a folder inside
 resolved), another user's folder, and a folder of other files, and changes nothing in a folder it refuses. `--keep` sets
 how many backups that folder keeps (1–366, default 7); `--quiet` makes it copy nothing, create nothing, and exit with
 status 75 when the hive had a message in the last that-many minutes; `--json` prints the result as one JSON line, as
-Hivemind Server.app reads it.
+Hivemind Server.app reads it. A run that makes no backup still exits with status 1 and its error on stderr; with
+`--json` it first prints `{"status":"failed","problem":…,"error":…}`, where `problem` is `folder-in-use` (the folder
+holds other files and is not a backups folder), `folder` (it cannot be one) or `failed` (anything else). A cancelled
+run prints nothing.
 It needs a Node.js whose `node:sqlite` has `backup()`: Node.js 24 has it, and Hivemind Server.app bundles it; on an
 older Node.js the command stops with an error. SIGTERM or Ctrl+C cancels a backup and removes what it wrote, up to the
 moment the backup is complete.

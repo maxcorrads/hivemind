@@ -357,6 +357,63 @@ test("notices say whether Server.app's session list and host catalog are known y
   assert.deepEqual([f.hive.needsYou.notices().sessionsKnown, f.hive.needsYou.notices().hostsKnown], [true, true]);
 });
 
+test("#533: a failing backup is listed with its reason and what to do, counted and notified, until a backup succeeds", t => {
+  const f = fixture(t), now = Date.now();
+  const report = (problem: object | null, lastBackupAt: number | null = null) => f.hive.backupStatus.replace({ problem, lastBackupAt });
+  assert.equal(f.view(now).backup, null);
+  assert.equal(f.hive.needsYou.notices(now).backupKnown, false, "Server.app has not reported yet");
+  report(null, now - 30 * HOUR);
+  const fine = f.hive.needsYou.notices(now);
+  assert.deepEqual([f.view(now).backup, f.view(now).count, fine.backupKnown], [null, 0, true], "backups that work wait for nothing");
+
+  // The default folder already holds other files: every run is refused, and Human is told what to do.
+  const since = now - 5 * MINUTE;
+  const inUse = { kind: "folder-in-use", folder: "~/.hivemind-backups", since,
+    message: "/Users/example/.hivemind-backups holds other files and is not a Hivemind backups folder; choose a new or an empty folder" };
+  report(inUse);
+  const listed = f.view(now);
+  assert.equal(listed.count, 1);
+  assert.deepEqual(listed.backup, { kind: "backup", id: `backup:${since}`, since, lastBackupAt: null,
+    problem: { kind: "folder-in-use", folder: "~/.hivemind-backups", message: inUse.message } });
+  const notices = f.hive.needsYou.notices(now);
+  assert.deepEqual(notices.notices, [{ id: `backup:${since}`, title: "No backup: ~/.hivemind-backups holds other files",
+    body: "Hivemind keeps its backups only in a folder of its own. Empty ~/.hivemind-backups (move its files elsewhere), " +
+      "then choose Try Backup Again in the Hivemind Server menu." }]);
+  assert.deepEqual(notices.active, [`backup:${since}`]);
+  // Ordered by when the backups began to fail, among the other items.
+  const task = f.assign(f.brainA, f.workerA, "Migrate the database");
+  f.event(f.workerA, task, { type: "accept" });
+  f.event(f.workerA, task, { type: "block", needed: "Production credentials" });
+  assert.deepEqual(f.hive.needsYou.notices(now).notices.map(notice => notice.id.split(":")[0]), ["backup", "blocked"]);
+
+  // Each failed run keeps the item (one notice), but what it says moves the revision.
+  const first = f.hive.needsYou.refresh(now);
+  report({ ...inUse, kind: "failed", message: "ENOSPC: no space left on device, write" }, now - 30 * HOUR);
+  const failed = f.view(now);
+  assert.notEqual(f.hive.needsYou.refresh(now).revision, first.revision);
+  assert.deepEqual([failed.backup?.id, failed.backup?.lastBackupAt], [`backup:${since}`, now - 30 * HOUR]);
+  const notice = f.hive.needsYou.notices(now).notices.find(entry => entry.id === `backup:${since}`)!;
+  assert.equal(notice.title, "The daily backup failed");
+  assert.match(notice.body, /^ENOSPC: no space left on device, write\. Hivemind Server tries again within an hour/);
+  report({ ...inUse, kind: "folder", message: "/Users/example/.hivemind-backups is a symbolic link; give the backups folder itself" });
+  assert.equal(f.hive.needsYou.notices(now).notices.find(entry => entry.id === `backup:${since}`)!.title,
+    "No backup: ~/.hivemind-backups cannot hold backups");
+
+  // A backup succeeds: the item leaves, and the next failure is a new one.
+  report(null, now);
+  assert.deepEqual([f.view(now).backup, f.view(now).count], [null, 1]);
+  assert.equal(f.hive.needsYou.notices(now).active.some(id => id.startsWith("backup:")), false);
+  report({ ...inUse, since: now + MINUTE }, now);
+  assert.equal(f.view(now + 2 * MINUTE).backup?.id, `backup:${now + MINUTE}`);
+
+  // Refused whole: an unknown kind, a reason on two lines, a missing or unknown key, a folder too long.
+  for (const bad of [{ problem: { ...inUse, kind: "melted" }, lastBackupAt: null }, { problem: { ...inUse, message: "line\nbreak" }, lastBackupAt: null },
+    { problem: { ...inUse, message: "  " }, lastBackupAt: null }, { problem: null }, { problem: null, lastBackupAt: null, extra: 1 },
+    { problem: { ...inUse, folder: "~/".padEnd(513, "x") }, lastBackupAt: null }, { problem: { ...inUse, since: -1 }, lastBackupAt: null }])
+    assert.throws(() => f.hive.backupStatus.replace(bad), status(400), JSON.stringify(bad).slice(0, 80));
+  assert.equal(f.view(now + 2 * MINUTE).backup?.id, `backup:${now + MINUTE}`, "a refused report changes nothing");
+});
+
 test("notice text is one line of visible text, cut on whole characters", () => {
   assert.equal(noticeText("  Need\nthe\u0007 key\u200b now\u2028please ", 100), "Need the key now please");
   assert.equal(noticeText("abcdef", 4), "abc…");
@@ -478,6 +535,24 @@ test("launcher channel: Server.app reports its sessions and long-polls the notic
   assert.equal(idle.revision, changed.revision);
   assert.equal((await signed("GET", "/api/launcher/needs-you?after=bad%20rev")).status, 400);
   assert.equal((await signed("GET", "/api/launcher/needs-you?timeoutMs=31000")).status, 400);
+
+  // #533: the backups failing, which the long poll learns at once, and their success.
+  assert.equal((await app.request("/api/launcher/backup", { method: "PUT", body: "{}" })).status, 401);
+  const before = await (await signed("GET", "/api/launcher/needs-you?timeoutMs=0")).json() as { revision: string; backupKnown: boolean };
+  assert.equal(before.backupKnown, false);
+  const told = signed("GET", `/api/launcher/needs-you?after=${before.revision}&timeoutMs=5000`);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const since = Date.now() - MINUTE;
+  assert.equal((await signed("PUT", "/api/launcher/backup", { problem: { kind: "folder-in-use", folder: "~/.hivemind-backups",
+    message: "~/.hivemind-backups holds other files and is not a Hivemind backups folder", since }, lastBackupAt: null })).status, 200);
+  const failing = await (await told).json() as { notices: { id: string }[]; active: string[]; backupKnown: boolean };
+  assert.equal(failing.backupKnown, true);
+  assert.ok(failing.active.includes(`backup:${since}`));
+  assert.equal((await signed("PUT", "/api/launcher/backup", { problem: { kind: "folder-in-use", folder: "~/x", message: "x", since: "now" },
+    lastBackupAt: null })).status, 400);
+  assert.equal((await signed("PUT", "/api/launcher/backup", { problem: null, lastBackupAt: Date.now() })).status, 200);
+  const fixed = await (await signed("GET", "/api/launcher/needs-you?timeoutMs=0")).json() as { active: string[] };
+  assert.equal(fixed.active.some(id => id.startsWith("backup:")), false, "a backup that succeeded leaves");
 });
 
 /**

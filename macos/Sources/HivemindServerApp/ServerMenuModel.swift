@@ -47,9 +47,17 @@ final class ServerMenuModel: ObservableObject {
       serverRunning: { [weak self] in self?.controller.isRunning ?? false },
       baseEnvironment: ProcessInfo.processInfo.environment, home: controller.paths.home,
       log: { [weak self] in self?.controller.appendLog("[backup] \($0)") })
-    backups.onChange = { [weak self] in self?.objectWillChange.send() }
+    backups.onChange = { [weak self] in
+      self?.objectWillChange.send()
+      // Needs you follows: backups that fail, and when the last one was made.
+      self?.backupReport.changed()
+    }
     return backups
   }()
+  /// Tells the server whether the daily backups fail, which Needs you shows with what to do (docs/needs-you.md#backup).
+  lazy var backupReport = BackupReportService(
+    server: { [weak self] in self?.launcherServer }, report: { [weak self] in self?.backups.report },
+    log: { [weak self] in self?.needsYouLogLine($0) })
   /// Needs you's "Waiting at its terminal": the panes of agents that look busy but went silent, read by the broker
   /// once a minute at most (docs/needs-you.md#waiting-at-its-terminal).
   lazy var promptWatch = PromptWatchService(
@@ -84,6 +92,7 @@ final class ServerMenuModel: ObservableObject {
       self?.needsYou.serverChanged()
       self?.sessionReport.serverChanged()
       self?.backups.serverChanged()
+      self?.backupReport.serverChanged()
       self?.promptWatch.serverChanged()
       self?.pullRequests.serverChanged()
     }
@@ -126,7 +135,10 @@ final class ServerMenuModel: ObservableObject {
   var previousServer: ServerDiscovery? { controller.previousServer }
   var launchesAtLogin: LoginItemStatus { loginItem.status }
   var canInstallCommandLineTool: Bool { controller.server != nil }
-  /// "Last backup: Today at 03:12", and why the last run failed when it did.
+  /// The backups of the current data folder fail: the menu offers Try Backup Again and Show Backups in Finder.
+  var backupFailing: Bool { backups.isFailing }
+  var canRetryBackup: Bool { backups.canRetry }
+  /// "Last backup: Today at 03:12", and why the backups fail and what to do when they do.
   var backupLines: [String] {
     let formatter = DateFormatter()
     formatter.dateStyle = .medium
@@ -200,6 +212,9 @@ final class ServerMenuModel: ObservableObject {
       Dialogs.error("The data folder does not exist yet", "The server creates \(folder.path) when it starts.")
     }
   }
+
+  /// Try Backup Again: a backup now, once Human emptied or replaced the backups folder.
+  func retryBackup() { backups.retryNow() }
 
   func showBackups() {
     let folder = backups.folder

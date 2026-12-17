@@ -44,18 +44,25 @@ public struct HostProblem: Codable, Equatable, Sendable {
   /// The message is made one line of visible text (control characters become spaces) and cut to `maxMessage`.
   public init(kind: Kind, message: String, since: Int64) {
     self.kind = kind
-    let line = String(String.UnicodeScalarView(message.unicodeScalars.map {
-      CharacterSet.controlCharacters.contains($0) || $0.properties.generalCategory == .surrogate ? " " : $0 }))
-      .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    var text = line.isEmpty ? kind.rawValue : line
-    if text.utf16.count > Self.maxMessage {
-      // Whole characters only, so a cut never leaves half of a surrogate pair.
-      while text.utf16.count > Self.maxMessage - 1 { text.removeLast() }
-      text += "…"
-    }
-    self.message = text
+    self.message = visibleLine(message, max: Self.maxMessage, fallback: kind.rawValue)
     self.since = since
   }
+}
+
+/// `text` as one line of visible text the server takes: control characters and lone surrogates become spaces, runs of
+/// white space one, and a text longer than `max` UTF-16 code units (as JavaScript counts them) is cut on a whole
+/// character, with "…". `fallback` when nothing is left.
+func visibleLine(_ text: String, max: Int, fallback: String) -> String {
+  let line = String(String.UnicodeScalarView(text.unicodeScalars.map {
+    CharacterSet.controlCharacters.contains($0) || $0.properties.generalCategory == .surrogate ? " " : $0 }))
+    .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  var result = line.isEmpty ? fallback : line
+  if result.utf16.count > max {
+    // Whole characters only, so a cut never leaves half of a surrogate pair.
+    while result.utf16.count > max - 1 { result.removeLast() }
+    result += "…"
+  }
+  return result
 }
 
 /// One host as the server's catalog holds it (`PUT /api/launcher/hosts`, src/shared/hosts.ts).

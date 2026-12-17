@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { ROUTINE_BATCH_MS } from "../shared/notifications.ts";
 import { AccountStore } from "./accounts.ts";
 import { AccountUsageStore } from "./account-usage.ts";
+import { BackupStatus } from "./backup-status.ts";
 import { HostCatalog } from "./host-catalog.ts";
 import { TerminalSessionCatalog } from "./session-catalog.ts";
 import { WorkerTemplateStore } from "./worker-templates.ts";
@@ -76,6 +77,7 @@ type ServiceRegistry = Core & {
   launcherQueue: LauncherQueue;
   hosts: HostCatalog;
   terminalSessions: TerminalSessionCatalog;
+  backupStatus: BackupStatus;
   needsYou: NeedsYouService;
   supervision: SupervisionStatistics;
   jobStatus: JobStatusService;
@@ -136,6 +138,8 @@ export class Hive {
   readonly hosts = new HostCatalog();
   /** The tmux sessions Server.app's broker last reported (docs/needs-you.md); in memory, unknown until it reports. */
   readonly terminalSessions = new TerminalSessionCatalog();
+  /** Whether Server.app's daily backups fail, as it last reported (docs/needs-you.md#backup); in memory, unknown until then. */
+  readonly backupStatus = new BackupStatus();
   readonly home: string;
   /** WAL checkpoints on a worker thread instead of inside commits (wal-checkpointer.ts): `serve` starts them. */
   readonly walCheckpoints: WalCheckpoints;
@@ -202,7 +206,7 @@ export class Hive {
     this.storage = Storage.for(this.db);
     this.bus.bindStorage(this.storage);
     const partial: Partial<ServiceRegistry> = { storage: this.storage, bus: this.bus, home: this.home, traffic: this.traffic, waiters: new Waiters(), hosts: this.hosts,
-      terminalSessions: this.terminalSessions };
+      terminalSessions: this.terminalSessions, backupStatus: this.backupStatus };
     const services = partial as ServiceRegistry;
     try {
       // Refuse a newer or unknown schema before anything (even the journal mode) writes to the file.

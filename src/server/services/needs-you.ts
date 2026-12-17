@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { validated } from "../../shared/api-contract.ts";
+import { backupHeadline, backupRemedy } from "../../shared/backups.ts";
 import type { HostProblemKind } from "../../shared/hosts.ts";
 import { checkpointFreshness } from "../../shared/handoffs.ts";
 import {
   DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, doneOutcome, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT,
   NEEDS_YOU_AGENT_TASK_LIMIT, NEEDS_YOU_NOTICE_LIMIT, NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText,
   PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_LIMIT, PROMPT_CHECK_QUIET_MS, PROMPT_HOOK_CONFIRM_MS, promptCheckResultsSchema, promptWords,
-  idleComposer, sessionKey, UNJOINED_AFTER_MS, type NeedsYouAgentTask, type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost,
+  idleComposer, sessionKey, UNJOINED_AFTER_MS, type NeedsYouAgentTask, type NeedsYouBackup, type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost,
   type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices, type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary,
   type NeedsYouView, type PromptChecks, type ReportedSession, type UnjoinedCheck, type UnjoinedCheckResult,
   type UnjoinedReason,
@@ -16,6 +17,7 @@ import {
 } from "../../shared/supervision.ts";
 import type { TaskEnvelope, TaskSnapshot } from "../../shared/tasks.ts";
 import { HiveError, type Agent } from "../../shared/types.ts";
+import type { BackupStatus } from "../backup-status.ts";
 import type { HostCatalog } from "../host-catalog.ts";
 import type { TerminalSessionCatalog } from "../session-catalog.ts";
 import type { AgentActivityService } from "./agent-activity.ts";
@@ -34,6 +36,8 @@ export type NeedsYouDeps = Core & {
   readonly questions: Pick<QuestionService, "open" | "openDigest">;
   readonly hosts: Pick<HostCatalog, "list" | "known" | "get">;
   readonly terminalSessions: Pick<TerminalSessionCatalog, "known" | "list">;
+  /** Whether Server.app's daily backups fail, as it last reported. */
+  readonly backupStatus: Pick<BackupStatus, "known" | "problem" | "lastBackupAt">;
   /**
    * Which agents are not listening (mail queued, no wait in flight), and which wait at a prompt in their terminal or
    * look busy but quiet, as the activity projection sees them now; and where the broker's reads of their panes go.
@@ -80,7 +84,8 @@ function assertHuman(actor: Agent): void {
 
 /**
  * Needs you (docs/needs-you.md): what waits for Human, per project, with what runs there; computed from task, agent
- * and message state and from what Hivemind Server.app reports (hosts, the broker's sessions). It calls no model.
+ * and message state and from what Hivemind Server.app reports (hosts, the broker's sessions, its daily backups). It
+ * calls no model.
  *
  * Every item has a stable id that changes when the item happens again (a task blocked a second time, an agent that
  * reconnected and left again), so Server.app notifies once per item. The revision changes whenever what the view
@@ -182,8 +187,8 @@ export class NeedsYouService {
 
   /**
    * What Hivemind Server.app notifies of: the newest items with their text (at most NEEDS_YOU_NOTICE_LIMIT of what
-   * waits, and as many finished jobs apart), every item by id, and whether the session list and the host catalog are
-   * known yet. Question sets come from all the open ones, not only those the view lists inline.
+   * waits, and as many finished jobs apart), every item by id, and whether the session list, the host catalog and the
+   * backup state are known yet. Question sets come from all the open ones, not only those the view lists inline.
    */
   notices(at = Date.now()): NeedsYouNotices {
     const computed = this.compute(at);
@@ -200,6 +205,7 @@ export class NeedsYouService {
     }
     for (const host of computed.hosts) waiting.push({ id: host.id, since: host.since,
       title: noticeText(HOST_TITLE[host.problem.kind](host.host.label), 120), body: noticeText(host.problem.message, 240) });
+    if (computed.backup) waiting.push({ ...backupNotice(computed.backup), since: computed.backup.since });
     const finished: Timed[] = computed.finished.map(job => ({ id: job.id, since: job.since,
       title: noticeText(`Job ${job.job.title} finished · ${job.project.name}`, 120), body: noticeText(doneOutcome(job), 240) }));
     const order = (a: Timed, b: Timed) => a.since - b.since || a.id.localeCompare(b.id);
@@ -212,15 +218,16 @@ export class NeedsYouService {
     const active = all.slice(-NEEDS_YOU_ACTIVE_LIMIT).map(notice => notice.id);
     return { revision, notices: notices.map(({ since: _since, ...notice }) => notice),
       active, truncated: active.length < all.length,
-      sessionsKnown: computed.sessionsKnown, hostsKnown: this.deps.hosts.known };
+      sessionsKnown: computed.sessionsKnown, hostsKnown: this.deps.hosts.known, backupKnown: this.deps.backupStatus.known };
   }
 
   private commit(computed: Computed): NeedsYouSummary {
     this.stale = false;
     // Everything the view shows (and every open question set's id), but not the time it was computed at: a change of
-    // a host's message, a project's name or a session's host is a new revision as much as a new item is.
+    // a host's message, a project's name or a session's host is a new revision as much as a new item is. So is a
+    // catalog becoming known, which the notices say.
     const { at: _at, digest, ...shown } = computed;
-    const signature = JSON.stringify([shown, digest.map(set => set.id), this.deps.hosts.known]);
+    const signature = JSON.stringify([shown, digest.map(set => set.id), this.deps.hosts.known, this.deps.backupStatus.known]);
     this.recordEpisodes(computed);
     if (signature !== this.signature || !this.last) {
       const changed = this.signature !== null;
@@ -386,12 +393,13 @@ export class NeedsYouService {
       this.stalled(live, groups, settings, at, match, prompted, bound);
       for (const id of this.boundSessions.keys()) if (!bound.has(id)) this.boundSessions.delete(id);
       const hosts = this.hostProblems(at);
+      const backup = this.backupProblem();
       const finished = this.finishedJobs(groups);
       const list = [...groups.values()];
       for (const group of list) group.items.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
       // A finished job waits for nothing: it is listed apart and not counted.
-      const count = list.reduce((sum, group) => sum + group.items.length + group.moreQuestions, 0) + hosts.length;
-      return { count, projects: list, hosts, finished, settings, sessionsKnown: this.deps.terminalSessions.known, at, digest };
+      const count = list.reduce((sum, group) => sum + group.items.length + group.moreQuestions, 0) + hosts.length + (backup ? 1 : 0);
+      return { count, projects: list, hosts, backup, finished, settings, sessionsKnown: this.deps.terminalSessions.known, at, digest };
     }, { immediate: false });
   }
 
@@ -810,6 +818,17 @@ export class NeedsYouService {
     });
   }
 
+  /**
+   * The daily backups, while Server.app reports that they fail: listed at once, since a failed run is tried again only an
+   * hour later, and a backups folder in use fails every run until Human acts.
+   */
+  private backupProblem(): NeedsYouBackup | null {
+    const problem = this.deps.backupStatus.problem;
+    if (!problem) return null;
+    const { since, ...rest } = problem;
+    return { kind: "backup", id: `backup:${since}`, since, problem: rest, lastBackupAt: this.deps.backupStatus.lastBackupAt };
+  }
+
   /** Hosts whose problem has lasted the grace period. */
   private hostProblems(at: number): NeedsYouHost[] {
     return this.deps.hosts.list().flatMap(host => {
@@ -921,6 +940,17 @@ function agentSession(agent: Agent, match: SessionMatch): ReportedSession | unde
 function shownSession(session: ReportedSession, match: SessionMatch): NeedsYouDisconnected["session"] {
   return { name: session.name, createdAt: session.createdAt,
     host: session.host ? { id: session.host, label: match.labels.get(session.host) ?? "a remote host" } : null };
+}
+
+/**
+ * A failing backup's notice: what went wrong, then the command's reason (a folder in use is said in fixed words) and
+ * what to do.
+ */
+function backupNotice(item: NeedsYouBackup): NeedsYouNotice {
+  const message = item.problem.message;
+  const reason = item.problem.kind === "folder-in-use" ? "" : `${message}${/[.!?…]$/.test(message) ? "" : "."} `;
+  return { id: item.id, title: noticeText(backupHeadline(item.problem), 120),
+    body: noticeText(`${reason}${backupRemedy(item.problem)}`, 240) };
 }
 
 function questionNotice(set: QuestionDigest, project: string): NeedsYouNotice {

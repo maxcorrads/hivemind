@@ -204,6 +204,14 @@ final class HivemindApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                             configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
   }
 
+  /// Asks Hivemind Server.app to show its backups folder in Finder (Needs you's backup card). Nothing happens when it is
+  /// not installed.
+  func showServerBackups() {
+    guard let url = serverAppURL else { return }
+    NSWorkspace.shared.open([ServerAppURLCommand.backups.url], withApplicationAt: url,
+                            configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+  }
+
   /// Launches Hivemind Server.app, or asks the running one to start its
   /// server (it may be stopped or failed): hivemind-server://start does both.
   func startServerApp() {
