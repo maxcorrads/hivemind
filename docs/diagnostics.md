@@ -77,7 +77,7 @@ the server reads how long the event loop was busy since the previous one. When t
 threshold or longer, the loop could not answer anything else for that long:
 
 ```text
-hivemind stall: event loop blocked 1840 ms (process CPU 1795 ms) during activity sweep, presence sweep; SQL 1702 ms in 1,194 statements
+hivemind stall: event loop blocked 1840 ms (process CPU 1795 ms) during activity sweep, POST /api/agent/wait; SQL 1702 ms in 1,194 statements
 ```
 
 - **Blocked**: the busy time between two beats. It is busy time, not the timer's
@@ -99,11 +99,46 @@ hivemind stall: event loop blocked 1840 ms (process CPU 1795 ms) during activity
 Each request is named by its method and route pattern (`GET /api/ui/snapshot`,
 `POST /api/agent/wait`), never its path or query, which carry ids and search terms. The
 server's timers are named too: `presence sweep`, `launch queue sweep`,
-`activity sweep` (every 15 seconds), `needs-you refresh` and `maintenance`. The name
-carries across a request's awaits. A stall lists up to three names, likeliest first: a
-sweep or request whose synchronous part took half the stall or more, then the one that ran
-the slowest statement of the block, then what started during it. Without a name, the line
-leaves `during` out.
+`activity sweep` (every 15 seconds, see [Sweeps](#sweeps)), `needs-you refresh` and
+`maintenance`. The name carries across a request's awaits. A stall lists up to three
+names, likeliest first: a sweep or request whose synchronous part took half the stall or
+more, then the one that ran the slowest statement of the block, then what started during
+it. Without a name, the line leaves `during` out.
+
+## Sweeps
+
+Every 15 seconds the server sweeps presence, expired launches and the agents' activity,
+then escalates the authorization requests whose time is up and computes Needs you again
+with what the activity sweep found. Each sweep runs in its own turn of the event loop, in
+that order, one second after the one before it ended: requests are answered between them,
+and their blocks never add up to one stall. The next round starts 13 seconds after the
+activity sweep ended, so a round lasts 15 seconds plus what its sweeps took, ends before
+another starts, and a sweep whose timer fired late (a blocked event loop) never runs in
+the same turn as the next. A stop cancels the rest of a round, also from inside one of its
+sweeps. The presence and launch-queue sweeps expire reservations by the same time, the
+round's: a launch whose reservation runs out between them is withdrawn by the next round's
+presence sweep, as when they ran in one turn. The presence sweep also forgets, as it marks
+an agent offline, the prompt the agent was known to wait at ([Needs
+you](needs-you.md#waiting-at-its-terminal)): a heartbeat before the activity sweep does not
+bring it back.
+
+The activity sweep reads the roster once and counts the queued mail of every agent it
+counts ([Needs you](needs-you.md), "Which mail") in a few statements, not a few per agent.
+One statement picks each agent's messages after its cursor from the channel index, up to
+one window (256): its memberships first, then each of its channels' messages after the
+cursor, an order the statement fixes whatever the planner statistics say. The headers of
+the agents with fewer are read together, by seq, in statements of at most 8192 headers; an
+agent with a window or more is read on its own, as before: there reading the rows is what
+costs, not the statement. Publishing an agent runs the listeners of its event; when they
+publish anything else (they posted mail, changed a membership, removed an agent), the
+agents after it are read and counted again, together, as they stand then. Measured on
+Apple Silicon under load, each against the sweep it replaces, with the same results:
+
+| Hive | Statements per sweep | CPU per sweep |
+| --- | --- | --- |
+| Copy of a real hive (25 brains and workers, one with mail waiting) | 96 → 3 | about 5.7 → 3.6 ms |
+| The same with a busy night's 38 workers back, every cursor 30 minutes behind (63 brains and workers, 44 with mail waiting) | 442 → 3 | about 16 → 6.4 ms |
+| Synthetic: 48 agents, 46 with mail, most thousands of messages behind | 341 → 30 | about 320 ms either way |
 
 ## Rolling summary
 
@@ -113,7 +148,7 @@ Every 10 minutes, and when the server stops, the server writes a summary of the 
 hivemind diagnostics: last 10 min: 48,210 statements, 9120 ms in SQL; 6 slow (>= 50 ms), 2 event-loop stalls (>= 100 ms)
 hivemind diagnostics:   slowest 1109 ms (5 slow) "SELECT * FROM (SELECT m.id, m.seq, m.channel_id, …" #5be04a17 at ReadState.feed (src/server/read-state.ts:120); plan: SEARCH c USING INDEX sqlite_autoindex_channels_1 (id=?) (+32 lines)
 hivemind diagnostics:   slowest 38 ms "SELECT id FROM task_records WHERE …" #c41d9e02 at TaskStore.sweepHardPauses (src/server/tasks.ts:379); plan: SCAN task_records
-hivemind diagnostics:   stall 1840 ms at 09:14:22Z (process CPU 1795 ms) during activity sweep, presence sweep; SQL 1702 ms in 1,194 statements
+hivemind diagnostics:   stall 1840 ms at 09:14:22Z (process CPU 1795 ms) during activity sweep, POST /api/agent/wait; SQL 1702 ms in 1,194 statements
 ```
 
 It lists the five slowest statements of the period, whether or not they reached the
