@@ -234,6 +234,106 @@ struct BackupServiceTests {
     #expect(backups.lastFailure == nil)
   }
 
+  /// `hivemind backup --json`'s failure: its JSON line on stdout, its error on stderr, exit 1.
+  func failRun(_ problem: String, _ error: String) throws {
+    let child = try #require(launcher.current)
+    child.say(#"{"status":"failed","problem":"\#(problem)","error":"\#(error)"}"#, on: .stdout)
+    child.say(error, on: .stderr)
+    child.crash(status: 1)
+  }
+
+  // MARK: Failures (#533)
+
+  @Test func aBackupsFolderInUseIsSaidWithWhatToDoUntilABackupSucceeds() throws {
+    let backups = service()
+    var changes = 0
+    backups.onChange = { changes += 1 }
+    backups.start()
+    #expect(backups.report == BackupReport(problem: nil, lastBackupAt: nil), "nothing fails before a backup ran")
+    scheduler.advance(BackupPolicy.firstCheckDelay)
+    let failedAt = scheduler.now()
+    let refusal = "\(backupsFolder.path) holds other files and is not a Hivemind backups folder; choose a new or an empty folder"
+    try failRun("folder-in-use", refusal)
+    #expect(backups.failure?.kind == .folderInUse && backups.failure?.since == failedAt)
+    #expect(backups.lastFailure?.hasPrefix("~/.hivemind-backups holds other files") == true, "the home folder is ~, before the cut")
+    #expect(backups.isFailing && backups.canRetry)
+    #expect(changes > 0, "the menu and Needs you follow")
+    #expect(backups.menuLines(format: { _ in "" }) == ["Last backup: none yet", "Backup failed: ~/.hivemind-backups holds other files",
+                                                       "Empty it (move its files elsewhere), then Try Backup Again"])
+    // Needs you is told why, with the folder as the menu shows it, and since when.
+    let problem = try #require(backups.report.problem)
+    #expect(problem.kind == "folder-in-use" && problem.folder == "~/.hivemind-backups")
+    #expect(problem.message.hasPrefix("~/.hivemind-backups holds other files"), "the home folder is ~")
+    #expect(problem.since == BackupReport.unixMs(failedAt))
+
+    // The next try, an hour later, is refused too: still the same problem, since the first failure.
+    scheduler.advance(BackupPolicy.retryAfterFailure + BackupPolicy.checkInterval)
+    #expect(launcher.specs.count == 2)
+    try failRun("folder-in-use", refusal)
+    #expect(backups.failure?.since == failedAt)
+
+    // Human empties the folder and chooses Try Backup Again: a backup at once, on a busy hive too.
+    backups.retryNow()
+    #expect(launcher.specs.count == 3)
+    #expect(launcher.specs.last?.arguments.contains("--quiet") == false)
+    #expect(!backups.canRetry, "one at a time")
+    backups.retryNow()
+    #expect(launcher.specs.count == 3)
+    let name = try makeBackup(at: scheduler.now())
+    launcher.current?.say(okLine(name), on: .stdout)
+    launcher.current?.crash(status: 0)
+    #expect(backups.failure == nil && !backups.isFailing)
+    #expect(backups.report == BackupReport(problem: nil, lastBackupAt: BackupFolder.date(fromName: name)))
+    #expect(backups.menuLines(format: { _ in "today" }) == ["Last backup: today"])
+  }
+
+  @Test func aFolderThatCannotHoldBackupsAndAnyOtherFailureSayTheirReason() throws {
+    let backups = service()
+    backups.start()
+    scheduler.advance(BackupPolicy.firstCheckDelay)
+    try failRun("folder", "\(backupsFolder.path) is a symbolic link; give the backups folder itself")
+    #expect(backups.failure?.kind == .folder)
+    #expect(backups.menuLines(format: { _ in "" }) == ["Last backup: none yet",
+      "Backup failed: ~/.hivemind-backups is a symbolic link; give the backups folder itself",
+      "Replace ~/.hivemind-backups with an empty folder, then Try Backup Again"])
+    // Without a JSON line (a crash, an older command), any failure is a failure, with its stderr line as the reason.
+    backups.retryNow()
+    let child = try #require(launcher.current)
+    child.say("ENOSPC: no space left on device, write", on: .stderr)
+    child.crash(status: 1)
+    #expect(backups.failure?.kind == .failed)
+    #expect(backups.report.problem?.kind == "failed" && backups.report.problem?.message == "ENOSPC: no space left on device, write")
+    #expect(backups.menuLines(format: { _ in "" }) == ["Last backup: none yet", "Backup failed: ENOSPC: no space left on device, write"])
+  }
+
+  @Test func tryBackupAgainRunsNothingWhileTheServerIsStoppedOrNothingFails() throws {
+    let backups = service()
+    backups.start()
+    backups.retryNow()
+    #expect(launcher.specs.isEmpty, "not before the first look decided one is due")
+    scheduler.advance(BackupPolicy.firstCheckDelay)
+    try failRun("folder-in-use", "refused")
+    state.running = false
+    backups.serverChanged()
+    #expect(!backups.canRetry)
+    backups.retryNow()
+    #expect(launcher.specs.count == 1, "a backup runs only while the server does")
+  }
+
+  @Test func theReportIsBoundedOneLineTextWithBothKeysAlwaysSent() throws {
+    let problem = BackupReport.Problem(kind: .failed, message: "first\nsecond\u{0}  third" + String(repeating: "😀", count: 300),
+                                       folder: "~/.hivemind-backups", since: Date(timeIntervalSince1970: 1.5))
+    #expect(problem.message.hasPrefix("first second third"))
+    #expect(problem.message.utf16.count <= BackupReport.maxMessage && problem.message.hasSuffix("😀…"))
+    #expect(problem.since == 1500)
+    let failing = try JSONSerialization.jsonObject(with: JSONEncoder().encode(BackupReport(problem: problem, lastBackupAt: nil))) as! [String: Any]
+    #expect(failing.keys.sorted() == ["lastBackupAt", "problem"] && failing["lastBackupAt"] is NSNull)
+    #expect((failing["problem"] as? [String: Any])?.keys.sorted() == ["folder", "kind", "message", "since"])
+    let fine = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+      BackupReport(problem: nil, lastBackupAt: Date(timeIntervalSince1970: 2)))) as! [String: Any]
+    #expect(fine["problem"] is NSNull && fine["lastBackupAt"] as? Int == 2000, "a backup that works is said too")
+  }
+
   @Test func anotherDataFolderStartsWithoutThePreviousOnesFailure() throws {
     let backups = service()
     backups.start()
@@ -245,6 +345,7 @@ struct BackupServiceTests {
     try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
     state.dataHome = other
     #expect(backups.menuLines(format: { _ in "" }) == ["Last backup: none yet"], "not the previous folder's failure")
+    #expect(backups.report.problem == nil && !backups.isFailing, "nor is it in Needs you")
     state.running = false
     backups.serverChanged()
     state.running = true

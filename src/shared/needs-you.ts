@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { BackupProblem } from "./backups.ts";
 import { hostIdSchema, type HostProblemKind } from "./hosts.ts";
 import type { QuestionTask } from "./questions.ts";
 import type { BlockReason } from "./tasks.ts";
@@ -9,8 +10,8 @@ import type { Agent, Message, QueueEstimate } from "./types.ts";
 
 /**
  * Needs you (docs/needs-you.md): one view of what waits for Human, per project, with what is running there. The
- * server computes it from task, agent and message state and from what Hivemind Server.app reports (its hosts and the
- * terminal broker's sessions); no model is called.
+ * server computes it from task, agent and message state and from what Hivemind Server.app reports (its hosts, the
+ * terminal broker's sessions and its daily backups); no model is called.
  */
 
 const MINUTE_MS = 60_000;
@@ -261,6 +262,17 @@ export type NeedsYouHost = {
 };
 
 /**
+ * Hivemind Server.app's daily backups failing (docs/needs-you.md#backup); like the hosts, they belong to no project. The
+ * id names the first failure since the last success (`backup:<since>`): a backup that keeps failing stays one item, and
+ * one that fails again after a success is a new one. `lastBackupAt` is when the newest backup was made, null for none.
+ */
+export type NeedsYouBackup = {
+  kind: "backup"; id: string; since: number;
+  problem: Omit<BackupProblem, "since">;
+  lastBackupAt: number | null;
+};
+
+/**
  * What runs in a project now: open tasks, online agents and the newest saved checkpoint of an open task. The checkpoint
  * names the worker that saved it and the objective it was saved for, and `task` the task's objective now; `stale` when
  * the task was revised or reassigned since (checkpointFreshness), so its next action may no longer hold.
@@ -296,12 +308,17 @@ export type NeedsYouProject = {
 };
 
 export type NeedsYouView = {
-  /** Everything that waits for Human: every project's items, their unlisted questions and the hosts (not `finished`). */
+  /**
+   * Everything that waits for Human: every project's items, their unlisted questions, the hosts and a failing backup
+   * (not `finished`).
+   */
   count: number;
   /** Changes whenever what the view lists changes; a new server starts a new series. */
   revision: string;
   projects: NeedsYouProject[];
   hosts: NeedsYouHost[];
+  /** The daily backups, while they fail; null while they work, and until Server.app reported them. */
+  backup: NeedsYouBackup | null;
   /** Finished jobs not yet seen, every project's, oldest first. Not part of `count`. */
   finished: NeedsYouDone[];
   settings: NeedsYouSettings;
@@ -346,11 +363,13 @@ export type NeedsYouNotices = {
   active: string[];
   truncated: boolean;
   /**
-   * Whether the server holds Server.app's session list and host catalog yet. Until it does, disconnected sessions or
-   * host problems are missing from the answer for want of evidence, not because they were resolved.
+   * Whether the server holds Server.app's session list, host catalog and backup state yet. Until it does, disconnected
+   * sessions, host problems or a failing backup are missing from the answer for want of evidence, not because they were
+   * resolved.
    */
   sessionsKnown: boolean;
   hostsKnown: boolean;
+  backupKnown: boolean;
 };
 
 /**

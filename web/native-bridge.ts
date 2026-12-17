@@ -125,6 +125,12 @@ export const SERVER_START_URL = "hivemind-server://start";
 /** Asks Hivemind Server to show its Hosts log (Needs you's host card); the app forwards it there. It changes nothing. */
 export const SERVER_HOSTS_LOG_URL = "hivemind-server://hosts-log";
 
+/**
+ * Asks Hivemind Server to show its backups folder in Finder (Needs you's backup card); the app forwards it there. It
+ * changes nothing.
+ */
+export const SERVER_BACKUPS_URL = "hivemind-server://backups";
+
 /** How the page opens a URL the app intercepts. Tests, which have no app to cancel it, replace `open`. */
 export const appLinks = { open(url: string) { window.location.assign(url); } };
 
@@ -152,6 +158,21 @@ export function showHostsLog(win?: unknown): boolean {
   trackUi("action.hosts.show-log");
   try {
     appLinks.open(SERVER_HOSTS_LOG_URL);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Asks Hivemind Server, through Hivemind.app, to show its backups folder in Finder, as the menu's Show Backups in Finder
+ * does. False in a browser, which is never offered it.
+ */
+export function showBackupsFolder(win?: unknown): boolean {
+  if (!nativeBridge(win)) return false;
+  trackUi("action.backups.show-folder");
+  try {
+    appLinks.open(SERVER_BACKUPS_URL);
     return true;
   } catch {
     return false;

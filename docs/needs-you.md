@@ -2,17 +2,17 @@
 
 **Needs you** is one view of what waits for Human, in every project, next to what is running there. It replaces asking
 agents for status: blocked tasks, questions, agents that stopped listening, agents waiting at a prompt in their terminal,
-sessions left behind and remote hosts with a problem come to you, in the app and as macOS notifications. So do jobs that
-finished, until you have seen them.
+sessions left behind, remote hosts with a problem and daily backups that fail come to you, in the app and as macOS
+notifications. So do jobs that finished, until you have seen them.
 
-The server computes it from task, agent and message state, and from what Hivemind Server.app reports about its hosts
-and the terminal broker's sessions. No model is called and no token is spent.
+The server computes it from task, agent and message state, and from what Hivemind Server.app reports about its hosts,
+the terminal broker's sessions and its daily backups. No model is called and no token is spent.
 
 ## The view
 
 **Needs you** is at the top of the sidebar, with a count of everything that waits. It is the same in every project's
-sidebar, and there before the first project too: the view spans all projects (`#/needs-you`), and a host problem can
-need you in a hive with no project yet. The count updates live, and so does the view: it has no Refresh. When nothing
+sidebar, and there before the first project too: the view spans all projects (`#/needs-you`), and a host problem or a
+failing backup can need you in a hive with no project yet. The count updates live, and so does the view: it has no Refresh. When nothing
 waits, the header says so once: *Nothing needs you.*
 
 **Statistics**, at the top, opens the [supervision statistics](supervision.md): how long these items took to be resolved
@@ -39,7 +39,7 @@ The count is where you already look, too:
 
 The header says how many things wait and how long the oldest has: **3 things need you · oldest 52 min**. Under it, as
 in For you, **By project** or **All, oldest first** (remembered in this browser), and a chip per kind that waits now:
-Authorizations, Questions, Blocked, Not listening, Disconnected and Hosts. The server counts the question sets beyond
+Authorizations, Questions, Blocked, Not listening, Disconnected, Hosts and Backup. The server counts the question sets beyond
 those listed inline by kind (`moreAuthorizations`), so a project's only authorization request has its chip before it
 is loaded. Picking a project shows everything again, and a kind that leaves the view takes its chip with it for good.
 Changing the order or a filter loses nothing a card holds: a draft answer, a request on its way, a confirmation and
@@ -47,7 +47,7 @@ the pause after Wake up or Retry are kept by the item (its question set, its ses
 
 **By project** has a group per project with something waiting, the project in the sidebar first. **All, oldest first**
 lists every item of every project in one list, each card naming its project, and then what runs in each project.
-Hosts come after what waits in the projects, in one card. Projects where work runs and nothing waits are named in one
+Hosts come after what waits in the projects, in one card, and a failing backup after them. Projects where work runs and nothing waits are named in one
 line (**Running, nothing waits: Beta (1 active task, 2 agents online)**), each a link to its Tasks view; a project with
 neither is left out.
 
@@ -83,11 +83,39 @@ own **Retry**; where hosts are set up, and **Show host log**, are said once:
 | --- | --- | --- |
 | **Host** | A [remote host](remote-hosts.md) cannot be reached, its Hivemind runtime failed to install, or the broker cannot list its sessions, for at least 2 minutes (a short drop raises nothing). The card says what went wrong in fixed words (the connection timed out, the login was refused, the sessions could not be listed…); ssh's and tmux's own lines, which can name the host's address, a user or a path, stay in Hivemind Server's Hosts log. | **Retry** retries this host only: a failed list is asked again over the connection the host has, a host that cannot be reached or whose runtime failed reconnects (as its **Reconnect** in the Hivemind Server menu does). **Show host log** opens the details. Hosts are set up in the Hivemind Server menu, under **Hosts**. |
 
+A failing daily backup has a card of its own after the hosts: see [Backup](#backup).
+
 Jobs that finished have a group of their own, **Finished**, after the projects (while no filter chip narrows the view):
 see [Finished jobs](#finished-jobs).
 
 Resume, Stop session, Wake up, Open terminal and Retry need Hivemind.app; in a browser the view shows the same items,
-with Stop session, Wake up, Open terminal and Resume disabled, each saying why, and no Retry.
+with Stop session, Wake up, Open terminal and Resume disabled, each saying why, and no Retry, Show host log or Show
+backups folder.
+
+### Backup
+
+Hivemind Server.app [backs up](storage-and-backup.md#automatic-backups) the data folder once a day. When that fails, a
+**Backup** card comes after the hosts, belonging to no project either:
+
+| Item | When it is listed | Actions |
+| --- | --- | --- |
+| **Backup** | Hivemind Server reports that its daily backups fail, from the first failed run (a failed run is tried again only an hour later, and a backups folder in use fails every run until you act). It stays one item while the backups keep failing, whatever the reason of each run, and leaves once a backup succeeds; backups that fail again later are a new item. The card says what went wrong, the command's own reason (a folder in use is said in fixed words), what to do, how long the backups have failed and when the last backup was made, or that none was. | Nothing is fixed from the card: you fix the folder, then choose **Try Backup Again** in the Hivemind Server menu, which runs a backup at once. **Show backups folder** (Hivemind.app only) opens it in Finder, as the menu's **Show Backups in Finder** does; no URL runs a backup. |
+
+What to do depends on why:
+
+- **The backups folder holds other files** (`folder-in-use`): Hivemind keeps its backups only in a folder of its own,
+  new, empty, or one it marked as its backups folder, and never writes into a folder of other files. The card reads
+  *No backup: ~/.hivemind-backups holds other files* and asks you to empty that folder (move its files elsewhere),
+  then to choose **Try Backup Again**. This is what happens on the first run when the default folder,
+  `<data folder>-backups`, was already in use: the first backup runs 2 minutes after the server is ready, and its
+  refusal is listed and notified at once.
+- **The backups folder cannot be one** (`folder`): a symbolic link, a file, or another user's folder. The card gives the
+  reason and asks you to replace it with an empty folder of your own, or to remove it so that Hivemind creates it.
+- **Any other failure** (`failed`): the command's own error, such as a full disk. Hivemind Server tries again an hour
+  later, or at once with **Try Backup Again**; **Show Logs** in its menu has the details.
+
+The Hivemind Server menu says the same under **Last backup**: **Backup failed: …** with what to do, and **Try Backup
+Again** and **Show Backups in Finder** while the backups fail.
 
 ### Agent actions
 
@@ -213,8 +241,8 @@ The keys do nothing while you type in a field or a sheet is open.
 An item leaves the view as soon as it is resolved: the task is accepted again or revised, the set is answered or
 closed, an agent that was not listening has a `wait` in flight again, its mail is read or withdrawn, or it goes
 offline, is archived or removed, an agent waiting at its terminal does anything Hivemind sees or the broker no longer
-reads a prompt on its screen, a disconnected agent reconnects or its session ends, the host is fine again, a finished
-job is closed or its thread opened.
+reads a prompt on its screen, a disconnected agent reconnects or its session ends, the host is fine again, a backup
+succeeds, a finished job is closed or its thread opened.
 
 ### Finished jobs
 
@@ -520,15 +548,19 @@ closed. These are the only notifications Needs you sends; there are no other cha
   "Forge asks for authorization · Alpha" with the action and the request; "Atlas is not listening · Alpha" with how
   many messages wait for it; "Forge is waiting at its terminal · Alpha" with the prompt's words (after "Its session
   reports:" while they are only the hook's); "Quill is disconnected · Alpha" with its session; "Build Mac is
-  unreachable" with what went wrong, in fixed words; "Job Release 2.0 finished · Alpha" with its outcome ("1 of 2 tasks
-  accepted: Write the changelog. 1 cancelled.", or "Cancelled: none of its 2 tasks was accepted.").
+  unreachable" with what went wrong, in fixed words; "No backup: ~/.hivemind-backups holds other files" with what to
+  do ("The daily backup failed" with its reason and what to do for any other failure); "Job Release 2.0 finished ·
+  Alpha" with its outcome ("1 of 2 tasks accepted: Write the changelog. 1 cancelled.", or "Cancelled: none of its 2
+  tasks was accepted.").
 - **Once per item.** Each item has an id that changes only when the item happens again: a task blocked a second time,
   an agent that listened again and stopped again, an agent that reconnected and left again, a host that failed again,
-  a job that ran again and finished again.
+  backups that fail again after a success, a job that ran again and finished again. Backups that keep failing are
+  notified once, not at each hourly try.
   The items that already waited when Hivemind Server started are not notified: you see them in the view. That holds
   for disconnected sessions and host problems too, which the server only learns once Hivemind Server has reported its
   sessions and hosts: until then their absence is not taken for a resolution, and once they are known, those already
-  there are not new.
+  there are not new. A failing backup is Hivemind Server's own: it reports its backups to every server it starts
+  (that they work, too), and a server it restarts withdraws nothing before that report.
 - **A stall is what the running server saw.** Whether an agent has a `wait` in flight lives in the server's memory, so
   a server restart forgets it (and a turn its CLI reported ending): the stall's notification is removed, and an agent
   still not listening is marked stalled again 5 minutes after the restart, listed once the threshold passes, and
@@ -549,7 +581,7 @@ browser. Mentions and direct messages keep their notifications from Hivemind.app
 
 ## What Server.app reports
 
-Three pieces of Hivemind Server.app's state reach the server over the signed [launcher channel](terminal-broker.md#launcher-channel),
+Four pieces of Hivemind Server.app's state reach the server over the signed [launcher channel](terminal-broker.md#launcher-channel),
 which the server holds in memory only:
 
 - **The broker's sessions.** `PUT /api/launcher/sessions` sends the live sessions the broker lists, on this Mac and on
@@ -570,6 +602,13 @@ which the server holds in memory only:
   you matches to the agent now (its host, name and creation time; while a prompt of it is listed, the session its card
   is bound to), and only when its read began after the agent's last progress and not before a read that already
   counted; anything else is dropped. See [Waiting at its terminal](#waiting-at-its-terminal).
+- **Its daily backups.** `PUT /api/launcher/backup` sends `{problem, lastBackupAt}`: `problem` is null while the backups
+  work, else `{kind, message, folder, since}`, with `kind` one of `folder-in-use`, `folder` and `failed` (`hivemind
+  backup --json`'s `problem`), `message` the command's error line (at most 300 characters, one line, the home folder as
+  `~`), `folder` the backups folder as the menu shows it (at most 512), and `since` the first failure since the last
+  success (Unix ms); `lastBackupAt` is when the newest backup was taken, null when there is none. Server.app sends it
+  when it changes and to every new server, also while the backups work. Until it arrives, a failing backup cannot be
+  listed (`backupKnown` is false). See [Backup](#backup).
 
 An agent's session is the one its last join reported (`agent.terminalSession`), but only when the broker's record of
 it agrees: the same project, no other agent's name, created before the agent was last seen (give or take five minutes
@@ -589,6 +628,8 @@ Human UI (Human only; agents get 403):
     "settings": { "disconnectedAfterMs": 21600000, "stalledAfterMs": 600000 },
     "hosts": [ { "kind": "host", "id": "host:<host id>:unreachable:<ms>", "since": 0, "host": { "id": "…", "label": "Build Mac" },
       "problem": { "kind": "unreachable", "message": "The SSH connection timed out." } } ],
+    "backup": { "kind": "backup", "id": "backup:<since ms>", "since": 0, "lastBackupAt": null,
+      "problem": { "kind": "folder-in-use", "folder": "~/.hivemind-backups", "message": "~/.hivemind-backups holds other files …" } },
     "projects": [ { "project": { "id": "…", "slug": "alpha", "name": "Alpha" }, "moreQuestions": 0, "rules": { "revision": 0, "count": 0 },
       "running": { "tasks": 2, "brains": 1, "workers": 2,
         "checkpoint": { "taskId": "…", "channelId": "…", "workerName": "Forge", "objective": "…", "nextAction": "…", "savedAt": 0,
@@ -642,7 +683,10 @@ Human UI (Human only; agents get 403):
   `accepted` lists its accepted tasks, oldest assigned first, with their result's summary; `cancelled` counts its
   cancelled and rejected tasks; `thread` is the job's thread, where Open thread goes, null when neither the request
   nor a task is left. `finished` is oldest first, every project's.
-  `count` is every project's items and unlisted questions, plus the hosts; never the finished jobs. `revision` changes whenever anything the
+  `backup` is the daily backups while they fail (see [Backup](#backup)), null otherwise: its `id` names the first
+  failure since the last success, `problem` why (as Server.app reports it, without `since`), and `lastBackupAt` when the
+  newest backup was taken (null for none).
+  `count` is every project's items and unlisted questions, plus the hosts and a failing backup; never the finished jobs. `revision` changes whenever anything the
   view shows changes (a host's message, a project's name, a session's host as much as an item that comes or goes), and
   whenever the set of open question sets changes; never with time alone. A new server starts a new series.
 - More question sets of a project: `GET /api/ui/questions?project=<slug>&afterSeq=<seq of the last listed set>`. Each
@@ -668,15 +712,17 @@ Human UI (Human only; agents get 403):
 Launcher channel (Hivemind Server.app only, signed):
 
 - `GET /api/launcher/needs-you?after=<revision>&timeoutMs=25000` answers `{revision, notices: [{id, title, body}],
-  active, truncated, sessionsKnown, hostsKnown}`: `notices` are the newest 100 items that wait and, apart, the newest
+  active, truncated, sessionsKnown, hostsKnown, backupKnown}`: `notices` are the newest 100 items that wait and, apart, the newest
   100 finished jobs, with their text, oldest first (finished jobs stay listed until seen and can pile up: their own
   bound keeps them from pushing out an item that waits, whose `since` can be older, as a disconnected agent's is);
   `active` every item, by id (the newest 4096; `truncated` when some were cut, and then Server.app withdraws
-  nothing); `sessionsKnown` and `hostsKnown` whether the server holds Server.app's session list and host catalog yet (a
-  server with no agent listener knows it has no host: Server.app runs one while it has a host).
+  nothing); `sessionsKnown`, `hostsKnown` and `backupKnown` whether the server holds Server.app's session list, host
+  catalog and backup state yet (a server with no agent listener knows it has no host: Server.app runs one while it has
+  a host).
   With `after` the revision the caller holds, the answer waits (up to `timeoutMs`, at most 30 000) until the view
   changes; with any other revision, or none, it is answered at once.
-- `PUT /api/launcher/sessions`: see above.
+- `PUT /api/launcher/sessions` and `PUT /api/launcher/backup` (an 8 KiB body): see above. Each answers `{ok: true}`, and
+  400 for a body that does not validate, which changes nothing.
 - `GET /api/launcher/prompt-checks` answers `{checks: [{agentId, session: {name, host?, createdAt}}]}`: the agents whose
   panes the broker should read, at most 16 (see [Waiting at its terminal](#waiting-at-its-terminal)); none before the
   session list is known. `PUT /api/launcher/prompts` takes what it read (see above; a 128 KiB body), and answers `{ok}`.
@@ -690,7 +736,7 @@ Agent API (an agent's MCP process, with its session key):
 
 The server recomputes the view (coalesced) after task, job, question, agent, channel and project events (an agent's
 activity changing is an agent event: a `wait` that starts or ends, mail that queues or drains), on every report from
-Server.app (the prompt checks' results included), after each prompt report of an agent, and on its 15-second sweep,
+Server.app (the prompt checks' results and the backup state included), after each prompt report of an agent, and on its 15-second sweep,
 which first sweeps the agents' activity and catches thresholds that pass with time alone. A snapshot taken after such
 an event and before the coalesced recomputation computes the count itself, so a window opening then never sees an
 unread question set its Needs you count leaves out.
@@ -704,7 +750,7 @@ set); without a row, or with a null, the default applies. Each job's seen marker
 with the task or the job. A job's finish is three columns of `jobs` (migration 65): `finished_revision` and
 `finished_at`, the revision and time at which it last became done or cancelled (null while it runs), and
 `seen_revision`, the finish Human saw; the partial index `idx_jobs_finished` holds the jobs listed. Everything else is computed: the view is not stored, the
-sessions, host problems and prompt checks Server.app reports live in the server's memory, and so does each agent's
+sessions, host problems, prompt checks and backup state Server.app reports live in the server's memory, and so does each agent's
 activity and the prompts it waits at; no migration comes with Waiting at its terminal. For the
 [supervision statistics](supervision.md#what-is-recorded), the items that have no other history (not listening,
 disconnected, host) are recorded as episodes when they are listed and when and how they leave (`needs_you_episodes`,
@@ -726,9 +772,22 @@ change and never waiting for a busy database; and each click of Wake up with its
   reassignment),
   disconnected sessions (threshold, reported list, host labels, the fallback match, removed agents, contradicted and
   ambiguous labels, a name on two hosts, a row left online by a server that slept, the presence sweep), host problems
-  and their grace period, notices (every open set, the active ids, the known catalogs) and their order and bound, the
+  and their grace period, a failing backup (listed at once, counted and notified with what to do for each kind, one
+  item while it keeps failing, the revision moved by a new reason, gone once a backup succeeds, a new item after it, a
+  report refused whole), notices (every open set, the active ids, the known catalogs) and their order and bound, the
   revision and its events (also on a change of what is shown alone), the HTTP routes, the launcher endpoints and their
-  long poll, and the running server's recomputation.
+  long poll (the backup state too), and the running server's recomputation.
+- `src/server/backup.test.ts`: `hivemind backup --json` says why it made no backup (a folder in use, busy or not; a
+  link, a file or a folder inside the data folder; bad arguments; no database), and prints nothing without `--json`
+  or for a cancelled run.
+- `web/needs-you.test.tsx`: the Backup chip and the oldest wait; mounted, the backup card after the hosts with its
+  headline, fixed words for a folder in use, what to do and the last backup, its chip, Show backups folder opening
+  `hivemind-server://backups`, a new reason, and the card leaving once a backup succeeds.
+- `macos/Tests/HivemindKitTests/BackupServiceTests.swift` and `NeedsYouTests.swift`: a backups folder in use, one that
+  cannot be one and any other failure, each with the menu's lines and what Needs you is told, one failure since the
+  first through the hourly tries, Try Backup Again (at once, on a busy hive, one at a time, only while the server
+  runs), the bounded report with both keys; the report sent once per change and to every new server; a failing backup
+  notified once and withdrawn only once the server knows the backups; and the backups URL.
 - `src/server/supervision.test.ts`: the episodes Needs you records (listed, left, interrupted by a restart, waiting for
   Server.app's evidence) and the wake-ups (docs/supervision.md).
 - `src/server/job-status.test.ts`: each open job and its open tasks (the phases and since when, a checkpoint or another

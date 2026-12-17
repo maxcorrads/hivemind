@@ -19,16 +19,18 @@ const NEEDS_YOU_PATH = "/api/launcher/needs-you";
 const PROMPT_CHECKS_PATH = "/api/launcher/prompt-checks";
 const PROMPTS_PATH = "/api/launcher/prompts";
 const PULL_REQUESTS_PATH = "/api/launcher/pull-requests";
+const BACKUP_PATH = "/api/launcher/backup";
 /**
- * Only the usage post, the host catalog, the session list, the prompt checks' results and a pull request's read may be
- * larger: up to 16 snapshots, each a few kilobytes at most, 16 hosts, 512 sessions with their labels, 32 results with a
- * prompt's words each, and 20 check names with 30 reviews.
+ * Only the usage post, the host catalog, the session list, the prompt checks' results, a pull request's read and the
+ * backup state may be larger: up to 16 snapshots, each a few kilobytes at most, 16 hosts, 512 sessions with their
+ * labels, 32 results with a prompt's words each, 20 check names with 30 reviews, and a backup error line with its folder.
  */
 const USAGE_BODY = 64 * 1024;
 const HOSTS_BODY = 32 * 1024;
 const SESSIONS_BODY = 256 * 1024;
 const PROMPTS_BODY = 128 * 1024;
 const PULL_REQUEST_BODY = 16 * 1024;
+const BACKUP_BODY = 8 * 1024;
 const SKEW_SECONDS = 60;
 const usageInput = z.object({ snapshots: z.array(usageSnapshotSchema).max(16) }).strict();
 
@@ -89,7 +91,7 @@ export class LauncherVerifier {
     const url = new URL(request.url), pathAndQuery = url.pathname + url.search;
     const body = await boundedBody(request.clone(), url.pathname === USAGE_PATH ? USAGE_BODY
       : url.pathname === HOSTS_PATH ? HOSTS_BODY : url.pathname === SESSIONS_PATH ? SESSIONS_BODY
-      : url.pathname === PROMPTS_PATH ? PROMPTS_BODY
+      : url.pathname === PROMPTS_PATH ? PROMPTS_BODY : url.pathname === BACKUP_PATH ? BACKUP_BODY
         : url.pathname.startsWith(`${PULL_REQUESTS_PATH}/`) ? PULL_REQUEST_BODY : MAX_BODY);
     if (request.method === "GET" && body.byteLength !== 0) throw new HiveError(400, "GET launcher request has a body");
     const expected = launcherSignature(this.secret, request.method, pathAndQuery, timestamp, nonce, body);
@@ -166,6 +168,12 @@ export function installLauncherChannel(app: Hono, hive: Hive, secret: Buffer | n
   // The broker's whole session list (docs/needs-you.md#what-serverapp-reports), which replaces the one the server held.
   app.put(SESSIONS_PATH, async c => {
     hive.terminalSessions.replace(await readLimitedJson(c.req.raw, SESSIONS_BODY));
+    hive.needsYou.refresh();
+    return c.json({ ok: true });
+  });
+  // Whether the daily backups fail (docs/needs-you.md#backup): the whole state, which replaces the one the server held.
+  app.put(BACKUP_PATH, async c => {
+    hive.backupStatus.replace(await readLimitedJson(c.req.raw, BACKUP_BODY));
     hive.needsYou.refresh();
     return c.json({ ok: true });
   });

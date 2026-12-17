@@ -23,7 +23,7 @@ private actor NeedsYouHTTPFake: LauncherHTTP {
       let nonce = InstanceNonce(hex: URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.first!.value!)!
       return (200, Data("{\"proof\":\"\(InstanceProof.proof(secret: secret, nonce: nonce, port: ServerPort(url.port!)!))\"}".utf8))
     }
-    if url.path == SessionReportService.path { return (200, Data("{\"ok\":true}".utf8)) }
+    if url.path == SessionReportService.path || url.path == BackupReportService.path { return (200, Data("{\"ok\":true}".utf8)) }
     if url.path == NeedsYouNotices.path, !answers.isEmpty {
       let (status, body) = answers.removeFirst()
       return (status, Data(body.utf8))
@@ -50,13 +50,13 @@ private actor NeedsYouHTTPFake: LauncherHTTP {
 }
 
 /// One answer of the server: the notices with their text, every active id (the notices' unless `active` says more),
-/// and whether the session list and the host catalog are known.
+/// and whether the session list, the host catalog and the backup state are known (absent: an answer without the key).
 private func notices(_ revision: String, _ items: [(String, String)], active: [String]? = nil, truncated: Bool = false,
-                     sessionsKnown: Bool = true, hostsKnown: Bool = true) -> String {
+                     sessionsKnown: Bool = true, hostsKnown: Bool = true, backupKnown: Bool? = true) -> String {
   let list = items.map { "{\"id\":\"\($0.0)\",\"title\":\"\($0.1)\",\"body\":\"Body of \($0.1)\"}" }.joined(separator: ",")
   let ids = (active ?? items.map(\.0)).map { "\"\($0)\"" }.joined(separator: ",")
   return "{\"revision\":\"\(revision)\",\"notices\":[\(list)],\"active\":[\(ids)],\"truncated\":\(truncated),"
-    + "\"sessionsKnown\":\(sessionsKnown),\"hostsKnown\":\(hostsKnown)}"
+    + "\"sessionsKnown\":\(sessionsKnown),\"hostsKnown\":\(hostsKnown)" + (backupKnown.map { ",\"backupKnown\":\($0)" } ?? "") + "}"
 }
 
 /// A notification center that answers the permission request when the test says, and records what is added and removed.
@@ -120,12 +120,17 @@ private func notices(_ revision: String, _ items: [(String, String)], active: [S
                   "hivemind:needs-you", ""] {
       #expect(UIAppURLCommand(string: other) == nil, "\(other)")
     }
-    // Server.app's URLs change nothing that runs: the Hosts log only opens a file, and no URL reconnects a host.
+    // Server.app's URLs change nothing that runs: the Hosts log only opens a file, the backups folder only shows a
+    // folder, and no URL reconnects a host or runs a backup.
     #expect(ServerAppURLCommand(string: "hivemind-server://hosts-log") == .hostsLog)
     #expect(ServerAppURLCommand.hostsLog.url.absoluteString == "hivemind-server://hosts-log")
     #expect(ServerAppURLCommand(string: "hivemind-server://hosts-log?id=1") == nil)
     #expect(ServerAppURLCommand(string: "hivemind-server://reconnect-hosts") == nil)
-    #expect(Set(ServerAppURLCommand.allCases) == [.start, .hostsLog])
+    #expect(ServerAppURLCommand(string: "hivemind-server://backups") == .backups)
+    #expect(ServerAppURLCommand.backups.url.absoluteString == "hivemind-server://backups")
+    #expect(ServerAppURLCommand(string: "hivemind-server://backups/2026-01-01T00-00-00Z") == nil)
+    #expect(ServerAppURLCommand(string: "hivemind-server://backup-now") == nil)
+    #expect(Set(ServerAppURLCommand.allCases) == [.start, .hostsLog, .backups])
   }
 
   @Test func aHostProblemSaysWhatWentWrongInFixedWordsNeverSSHsOwn() {
@@ -328,6 +333,69 @@ private func notices(_ revision: String, _ items: [(String, String)], active: [S
     try await sut.pollOnce(timeoutMs: 0)
     #expect(presenter.presented.map(\.id) == ["disconnected:b:2"], "nothing is notified twice")
     #expect(presenter.withdrawn == [["disconnected:a:1", "host:h:unreachable:1"]], "what is gone once both are known is withdrawn")
+  }
+
+  @Test func aFailingBackupIsNotifiedOnceWhileItFailsAndNotWithdrawnBeforeANewServerKnowsTheBackups() async throws {
+    let http = NeedsYouHTTPFake(secret: secret)
+    let current = Box<LauncherService.Server?>(server())
+    let presenter = Presenter()
+    let sut = NeedsYouNotices(server: { current.value }, http: http, presenter: presenter)
+    #expect(NeedsYouNotice.kind(of: "backup:1700000000000") == .backup)
+    await http.answer(200, notices("s1.1", [("blocked:t:4", "Forge is blocked")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    // The first run of the day is refused: notified once, however often it is tried again.
+    await http.answer(200, notices("s1.2", [("blocked:t:4", "Forge"), ("backup:1700000000000", "No backup: ~/.hivemind-backups holds other files")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    await http.answer(200, notices("s1.3", [("blocked:t:4", "Forge"), ("backup:1700000000000", "The daily backup failed")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["backup:1700000000000"])
+    // The server restarts: until this app reports its backups to it, their absence withdraws nothing.
+    current.value = server(7521)
+    await http.answer(200, notices("s2.1", [("blocked:t:4", "Forge")], backupKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn.isEmpty)
+    await http.answer(200, notices("s2.2", [("blocked:t:4", "Forge"), ("backup:1700000000000", "The daily backup failed")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.count == 1, "nothing is notified twice")
+    // A backup succeeds: its notification goes. One that fails again later is a new problem.
+    await http.answer(200, notices("s2.3", [("blocked:t:4", "Forge")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn == [["backup:1700000000000"]])
+    await http.answer(200, notices("s2.4", [("blocked:t:4", "Forge"), ("backup:1700090000000", "The daily backup failed")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["backup:1700000000000", "backup:1700090000000"])
+    // An answer without the key still decodes: a failing backup is then never known, so never withdrawn either.
+    await http.answer(200, notices("s2.5", [("blocked:t:4", "Forge")], backupKnown: nil))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn == [["backup:1700000000000"]])
+  }
+
+  @Test func theBackupReportGoesToEveryNewServerAndAgainOnlyWhenItChanges() async throws {
+    let http = NeedsYouHTTPFake(secret: secret)
+    let current = Box<LauncherService.Server?>(server())
+    let report = Box<BackupReport?>(BackupReport(problem: nil, lastBackupAt: nil))
+    let sut = BackupReportService(server: { current.value }, report: { report.value }, http: http)
+    try await sut.postOnce()
+    try await sut.postOnce()
+    let posts = await http.recorded(BackupReportService.path)
+    #expect(posts.count == 1, "backups that work are said once, so that the server knows")
+    #expect(posts[0].httpMethod == "PUT" && posts[0].value(forHTTPHeaderField: "X-Hivemind-Signature")?.count == 64)
+    let fine = try JSONSerialization.jsonObject(with: posts[0].httpBody!) as! [String: Any]
+    #expect(fine["problem"] is NSNull && fine["lastBackupAt"] is NSNull)
+
+    report.value = BackupReport(problem: .init(kind: .folderInUse, message: "~/.hivemind-backups holds other files",
+                                               folder: "~/.hivemind-backups", since: Date(timeIntervalSince1970: 1_700_000_000)),
+                                lastBackupAt: nil)
+    try await sut.postOnce()
+    let failing = try JSONSerialization.jsonObject(with: await http.recorded(BackupReportService.path).last!.httpBody!) as! [String: Any]
+    #expect(failing["problem"] as? [String: AnyHashable] == ["kind": "folder-in-use", "message": "~/.hivemind-backups holds other files",
+                                                            "folder": "~/.hivemind-backups", "since": 1_700_000_000_000])
+    current.value = server(7521)
+    try await sut.postOnce()
+    #expect(await http.recorded(BackupReportService.path).map { $0.url?.port } == [7520, 7520, 7521], "a new server gets it")
+    current.value = nil
+    try await sut.postOnce()
+    #expect(await http.recorded(BackupReportService.path).count == 3, "no server, nothing to tell")
   }
 
   @Test func whenTheSessionListArrivesBeforeTheFirstPollWhatAlreadyWaitedIsLearnedToo() async throws {

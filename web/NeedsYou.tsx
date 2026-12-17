@@ -1,8 +1,9 @@
 import { X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
 import { APPROVE_LABEL, AUTHORIZATION_ACTION_NOUNS, isCatalogAction, type AuthorizationAction } from "../src/shared/authorization.ts";
+import { backupHeadline, backupRemedy } from "../src/shared/backups.ts";
 import {
-  DISCONNECTED_AFTER_HOURS, doneOutcome, noticeText, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouAgentTask, type NeedsYouBlocked,
+  DISCONNECTED_AFTER_HOURS, doneOutcome, noticeText, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouAgentTask, type NeedsYouBackup, type NeedsYouBlocked,
   type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouPrompt, type NeedsYouQuestion, type NeedsYouSettings,
   type NeedsYouStalled,
   type NeedsYouView,
@@ -18,7 +19,7 @@ import { STATE_LABEL } from "./agent-runtime.ts";
 import { api } from "./api.ts";
 import { reasonOf } from "./error-text.ts";
 import { JobList, retryJobMarks, useJobsSeen } from "./JobStatus.tsx";
-import { showHostsLog } from "./native-bridge.ts";
+import { showBackupsFolder, showHostsLog } from "./native-bridge.ts";
 import { QuestionCard, focusFollows, type AnswerOptions, type DecisionKeys } from "./QuestionCard.tsx";
 import { Elapsed, RelativeTime } from "./RelativeTime.tsx";
 import { RuleChangeLine, type RuleNotice, type RulePrefill, type RuleProject } from "./RuleShortcuts.tsx";
@@ -111,10 +112,10 @@ function loadOrder(): NeedsYouOrder {
 }
 
 /** What a filter chip picks: one kind of item, authorization requests apart from other question sets. */
-export type NeedsYouKind = "authorization" | "question" | "blocked" | "stalled" | "prompt" | "disconnected" | "host";
+export type NeedsYouKind = "authorization" | "question" | "blocked" | "stalled" | "prompt" | "disconnected" | "host" | "backup";
 export type NeedsYouFilter = "all" | NeedsYouKind;
 const FILTERS: Array<[NeedsYouKind, string]> = [["authorization", "Authorizations"], ["question", "Questions"], ["blocked", "Blocked"],
-  ["stalled", "Not listening"], ["prompt", "At a prompt"], ["disconnected", "Disconnected"], ["host", "Hosts"]];
+  ["stalled", "Not listening"], ["prompt", "At a prompt"], ["disconnected", "Disconnected"], ["host", "Hosts"], ["backup", "Backup"]];
 
 export function itemKind(item: NeedsYouItem): NeedsYouKind {
   return item.kind === "question" ? questionKind(item.message) : item.kind;
@@ -159,7 +160,7 @@ const leftFor = (group: ShownProject, filter: NeedsYouFilter) => !group.canLoad 
     : filter === "authorization" || filter === "question" ? group.left[filter] : 0;
 
 /** The kinds the view has now, the sets still to load included by their kind. */
-export function presentKinds(view: Pick<NeedsYouView, "hosts">, projects: readonly ShownProject[]): Set<NeedsYouKind> {
+export function presentKinds(view: Pick<NeedsYouView, "hosts" | "backup">, projects: readonly ShownProject[]): Set<NeedsYouKind> {
   const kinds = new Set<NeedsYouKind>();
   for (const group of projects) {
     for (const item of group.items) kinds.add(itemKind(item));
@@ -167,6 +168,7 @@ export function presentKinds(view: Pick<NeedsYouView, "hosts">, projects: readon
     if (group.canLoad && group.left.question > 0) kinds.add("question");
   }
   if (view.hosts.length) kinds.add("host");
+  if (view.backup) kinds.add("backup");
   return kinds;
 }
 
@@ -215,7 +217,8 @@ export function waitedFor(ms: number): string {
 
 /** When the oldest item that waits began, or null with nothing waiting. Unlisted question sets are newer than the listed. */
 export function oldestWait(view: NeedsYouView): number | null {
-  const times = [...view.projects.flatMap(group => group.items.map(item => item.since)), ...view.hosts.map(host => host.since)];
+  const times = [...view.projects.flatMap(group => group.items.map(item => item.since)), ...view.hosts.map(host => host.since),
+    ...(view.backup ? [view.backup.since] : [])];
   return times.length ? Math.min(...times) : null;
 }
 
@@ -231,7 +234,7 @@ export function needsYouHeadline(view: NeedsYouView | null, now: number): string
 /**
  * Needs you (docs/needs-you.md): what waits for Human in every project, with what runs there. Blocked tasks with what
  * their worker needs, question sets answered on the card, agents that are not listening or wait at a prompt in their
- * terminal, sessions still open whose agent left long ago, and remote hosts with a problem. Each has its one-click action; the server computes the list,
+ * terminal, sessions still open whose agent left long ago, remote hosts with a problem and daily backups that fail. Each has its one-click action; the server computes the list,
  * this view only shows it, and a new revision announced by the stream reloads it. What a card holds (a draft answer, a
  * request in flight, a confirmation, a pause) is kept by the item's identity, so changing the order or a filter, which
  * mounts the cards again, loses none of it.
@@ -315,7 +318,11 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
         project={group.project} label={label ? group.project.name : undefined} action={entry.action} items={entry.items} decisions={decisions} />;
     });
   };
-  const hosts = view && view.hosts.length > 0 && shows(filter, "host") ? <HostsCard hosts={view.hosts} /> : null;
+  // What belongs to no project (the hosts, the backups) comes after what waits in the projects.
+  const noProject = <>
+    {view && view.hosts.length > 0 && shows(filter, "host") && <HostsCard hosts={view.hosts} />}
+    {view?.backup && shows(filter, "backup") && <BackupCard item={view.backup} />}
+  </>;
   const moreLine = (group: ShownProject, project?: string) => {
     // A failed load says so, with a way to try again, under every filter that shows question sets.
     const error = filter === "all" || filter === "authorization" || filter === "question" ? more.errors[group.project.id] ?? null : null;
@@ -380,7 +387,7 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
             {line}
           </section>;
         })}
-        {hosts}
+        {noProject}
         {/* A project where only work runs shows its open jobs in a section of its own; the others are named in one line. */}
         {filter === "all" && groups.runningOnly.filter(group => group.jobs.length > 0).map(group =>
           <section className="needs-you-group" key={group.project.id} aria-label={group.project.name}>
@@ -395,7 +402,7 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
           {entries(oldestFirst({ projects: all }).filter(({ item }) => shows(filter, itemKind(item))), true)}
           {all.map(group => moreLine(group, group.project.name))}
         </section>}
-        {hosts}
+        {noProject}
         {filter === "all" && view.projects.some(running) && <section className="needs-you-group needs-you-running" aria-label="Running">
           <h2 className="needs-you-running-title">Running</h2>
           {view.projects.filter(running).map(group => <div key={group.project.id}>
@@ -1152,6 +1159,28 @@ function HostRow({ item, terminals, primary }: { item: NeedsYouHost; terminals: 
       {asking ? "Asking…" : paused ? "Retrying…" : "Retry"}</button>}
     {error && <p className="err" role="alert">{error}</p>}
   </li>;
+}
+
+/**
+ * The daily backups, while they fail (docs/needs-you.md#backup): what went wrong, the command's reason, what to do and
+ * when the last backup was made. Hivemind Server runs the backups, so the fix is made there, and Try Backup Again in its
+ * menu runs one at once; in Hivemind.app, Show backups folder opens the folder in Finder, as the menu's Show Backups in
+ * Finder does. The card leaves once a backup succeeds.
+ */
+function BackupCard({ item }: { item: NeedsYouBackup }) {
+  const terminals = useTerminalState();
+  return <article className="needs-you-card tone-bad" aria-label="Backup" {...queued(item.id)}>
+    <CardTop tone="bad" kind="Backup">failing for <Elapsed at={item.since} /></CardTop>
+    <h3>{backupHeadline(item.problem)}</h3>
+    {/* A folder in use is said in fixed words; any other reason is the command's own. */}
+    {item.problem.kind !== "folder-in-use" && <p className="needs-you-needed">{item.problem.message}</p>}
+    <p className="needs-you-needed">{backupRemedy(item.problem)}</p>
+    <p className="needs-you-meta">{item.lastBackupAt === null ? "No backup has been made yet."
+      : <>Last backup <RelativeTime at={item.lastBackupAt} /></>}</p>
+    {terminals.native && <div className="needs-you-actions">
+      <button type="button" className="btn" onClick={() => showBackupsFolder()}>Show backups folder</button>
+    </div>}
+  </article>;
 }
 
 /** How long the saved confirmation beside a threshold stays. */

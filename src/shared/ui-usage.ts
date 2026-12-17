@@ -47,6 +47,7 @@ export const UI_EVENTS = [
   // Terminals, hosts and the server app.
   "action.terminal.open-in-terminal-app", "action.terminal.copy-attach-command", "action.terminal.terminate",
   "action.terminal.terminate-all", "action.hosts.retry", "action.hosts.show-log", "action.server.start",
+  "action.backups.show-folder",
   // Projects, templates, accounts and rules.
   "action.project.create", "action.project.update", "action.project.delete", "action.worker-template.create",
   "action.worker-template.update", "action.worker-template.delete", "action.account.create", "action.account.update",

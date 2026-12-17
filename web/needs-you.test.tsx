@@ -102,6 +102,17 @@ test("picking another project shows everything again, and a kind that left the v
   assert.deepEqual(pressed(), ["All"], "not back to Hosts on its own");
 });
 
+test("#533: a failing backup has its chip and counts toward the oldest wait, like a host", () => {
+  const now = 10 * HOUR;
+  const backup = { kind: "backup", id: `backup:${now - 3 * HOUR}`, since: now - 3 * HOUR, lastBackupAt: null,
+    problem: { kind: "folder-in-use", folder: "~/.hivemind-backups", message: "holds other files" } } as NeedsYouView["backup"];
+  const blocked = { kind: "blocked", id: "b1", since: now - 20 * 60_000 } as NeedsYouProject["items"][number];
+  const view = { count: 2, hosts: [], backup, projects: [group("alpha", { items: [blocked] })] } as unknown as NeedsYouView;
+  assert.deepEqual([...presentKinds(view, withLoaded(view, {}))].sort(), ["backup", "blocked"]);
+  assert.equal(needsYouHeadline(view, now), "2 things need you · oldest 3 h");
+  assert.equal(presentKinds({ ...view, backup: null }, withLoaded(view, {})).has("backup"), false);
+});
+
 test("a disconnected agent's queued mail is said as exactly as the server counted it", () => {
   assert.equal(queuedMail({ atLeast: 0, exact: true }, "Forge"), "no mail queued");
   assert.equal(queuedMail({ atLeast: 2, exact: true }, "Forge"), "2 messages queued for Forge");
@@ -289,6 +300,50 @@ test("mounted app: Needs you shows the count in the sidebar and every item with 
   // Open thread goes to the blocked task's thread.
   await ui.click("Open thread", card("Blocked task"));
   assert.equal(location.hash, `#/c/${encodeURIComponent(f.task.channelId)}/t/${encodeURIComponent(f.task.id)}`);
+});
+
+test("#533 mounted app: a failing backup is listed after the hosts with its reason and what to do, until a backup succeeds", async t => {
+  const f = seed();
+  const since = Date.now() - 3 * HOUR;
+  const folderInUse = { kind: "folder-in-use", folder: "~/.hivemind-backups", since,
+    message: "/Users/example/.hivemind-backups holds other files and is not a Hivemind backups folder; choose a new or an empty folder" };
+  f.hive.backupStatus.replace({ problem: folderInUse, lastBackupAt: null });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  const card = () => desk().querySelector('article[aria-label="Backup"]');
+  await ui.until(() => Boolean(card()), "the failing backup is listed");
+  const entry = Array.from(ui.host.querySelectorAll("aside.rail button.nav")).find(item => item.textContent?.includes("Needs you"))!;
+  assert.equal(entry.querySelector("em")?.textContent, "5", "counted with the rest");
+  assert.equal(card()!.className, "needs-you-card tone-bad");
+  assert.match(card()!.querySelector(".needs-you-card-top")!.textContent!, /^Backupfailing for 3h$/);
+  assert.equal(card()!.querySelector("h3")!.textContent, "No backup: ~/.hivemind-backups holds other files");
+  assert.match(card()!.textContent!, /Empty ~\/\.hivemind-backups \(move its files elsewhere\), then choose Try Backup Again in the Hivemind Server menu\./);
+  assert.doesNotMatch(card()!.textContent!, /Users\/example/, "a folder in use is said in fixed words");
+  assert.match(card()!.textContent!, /No backup has been made yet\./);
+  // What belongs to no project comes after what waits in the projects: the hosts, then the backups.
+  const labels = Array.from(desk().querySelectorAll("article.needs-you-card")).map(item => item.getAttribute("aria-label"));
+  assert.equal(labels.indexOf("Backup"), labels.indexOf("Hosts") + 1);
+  // Its chip shows it alone.
+  const chip = Array.from(desk().querySelectorAll('[aria-label="Item type"] button')).find(item => item.textContent === "Backup")!;
+  await act(async () => (chip as unknown as HTMLButtonElement).click());
+  assert.deepEqual(Array.from(desk().querySelectorAll("article.needs-you-card")).map(item => item.getAttribute("aria-label")), ["Backup"]);
+  // In Hivemind.app the folder opens in Finder, through Hivemind Server; no URL runs a backup.
+  await ui.click("Show backups folder", card()!);
+  assert.deepEqual(ui.opened, ["hivemind-server://backups"]);
+
+  // Another reason is the command's own, with the last backup; then a backup succeeds and the card leaves.
+  f.hive.backupStatus.replace({ problem: { ...folderInUse, kind: "failed", message: "ENOSPC: no space left on device, write" },
+    lastBackupAt: Date.now() - 26 * HOUR });
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => card()?.querySelector("h3")?.textContent === "The daily backup failed", "the new reason is shown");
+  assert.match(card()!.textContent!, /ENOSPC: no space left on device, write/);
+  assert.match(card()!.querySelector("p.needs-you-meta")!.textContent!, /^Last backup /);
+  f.hive.backupStatus.replace({ problem: null, lastBackupAt: Date.now() });
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => !card(), "a backup that succeeded takes the card away");
+  assert.equal(entry.querySelector("em")?.textContent, "4");
 });
 
 test("mounted app: a finished job is listed under Finished, not counted; it is seen once its thread is shown, by any route", async t => {

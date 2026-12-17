@@ -168,8 +168,8 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
 
   /// What an item is, from its id's prefix: the server knows blocked tasks, question sets, agents that are not
   /// listening (`stalled`), agents waiting at a prompt in their terminal (`prompt`) and finished jobs (`done`) from its
-  /// own state, but disconnected sessions and host problems only from what this app reports.
-  public enum Kind: String, Sendable { case blocked, question, stalled, prompt, done, disconnected, host }
+  /// own state, but disconnected sessions, host problems and failing backups only from what this app reports.
+  public enum Kind: String, Sendable { case blocked, question, stalled, prompt, done, disconnected, host, backup }
 
   static func kind(of id: String) -> Kind? {
     id.split(separator: ":", maxSplits: 1).first.flatMap { Kind(rawValue: String($0)) }
@@ -186,8 +186,8 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
 
 /// Long-polls the server's Needs you notices and presents each item once. What already waits when the app starts is
 /// only learned (Human saw it before, or will in the view), so a restart raises no old notice: blocked tasks, question
-/// sets, agents that are not listening, agents waiting at a prompt and finished jobs from the first answer, disconnected sessions and host problems from the first answer in which the
-/// server holds this app's session list or host catalog (until then their absence is no evidence). Every item that
+/// sets, agents that are not listening, agents waiting at a prompt and finished jobs from the first answer, disconnected sessions, host problems and a failing backup from the first answer in which the
+/// server holds this app's session list, host catalog or backup state (until then their absence is no evidence). Every item that
 /// appears after that is presented once, also across server restarts. An item that leaves the server's list of all
 /// that waits is withdrawn; one of a kind the server cannot know yet is kept.
 @MainActor
@@ -267,12 +267,15 @@ public final class NeedsYouNotices {
     let truncated: Bool
     let sessionsKnown: Bool
     let hostsKnown: Bool
+    /// Optional, so that an answer without it still decodes: a failing backup is then never known.
+    let backupKnown: Bool?
   }
 
   private func receive(_ answer: Answer) {
     var known: Set<NeedsYouNotice.Kind> = [.blocked, .question, .stalled, .prompt, .done]
     if answer.sessionsKnown { known.insert(.disconnected) }
     if answer.hostsKnown { known.insert(.host) }
+    if answer.backupKnown == true { known.insert(.backup) }
     let learning = known.subtracting(baselined)
     let active = answer.active.filter(NeedsYouNotice.isValidID)
     // What already waited when its kind became known is learned, not presented, with or without its text.

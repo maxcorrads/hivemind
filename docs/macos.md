@@ -47,12 +47,13 @@ listens on, and the last error line when there is one. From the menu you can:
 It also posts the [Needs you](needs-you.md) notifications: one macOS
 notification for each new item that waits for Human (a blocked task, a
 question, an agent not listening or waiting at a prompt in its terminal, a
-session left behind, a host with a problem), whether or not a
-Hivemind.app window is open, and none while Hivemind.app is in front. macOS asks
+session left behind, a host with a problem, daily backups that fail), whether
+or not a Hivemind.app window is open, and none while Hivemind.app is in front. macOS asks
 for permission on the first one; a refusal is respected. Clicking one opens
 Hivemind.app on Needs you with `hivemind://needs-you`. To know which sessions
 are still open, the app sends the server the terminal broker's session list
-whenever it changes ([What Server.app reports](needs-you.md#what-serverapp-reports)),
+whenever it changes, and whether its daily backups fail
+([What Server.app reports](needs-you.md#what-serverapp-reports)),
 and once a minute it reads the screens of the agents the server names as
 busy but quiet, for a prompt nobody answers
 ([Waiting at its terminal](needs-you.md#waiting-at-its-terminal)).
@@ -60,9 +61,13 @@ busy but quiet, for a prompt nobody answers
 Once a day, while its server runs, the app backs up the data folder into a
 private folder next to it (`~/.hivemind-backups`), preferring a moment when the
 hive is quiet, and keeps the last 7. A status line shows **Last backup: Today
-at 03:12** (or **Backing up…**), with **Backup failed: …** under it until the
-next one succeeds, and **Could not remove N old backups** while older ones
-could not be removed; each result is also a `[backup]` line in the server log.
+at 03:12** (or **Backing up…**), with **Backup failed: …** and what to do under
+it until the next one succeeds, and **Could not remove N old backups** while
+older ones could not be removed; each result is also a `[backup]` line in the
+server log. While the backups fail, **Try Backup Again** runs one at once and
+**Show Backups in Finder** opens the folder, and Needs you lists a **Backup**
+card with a notification ([Backup](needs-you.md#backup)): a backups folder that
+already holds other files, for one, is refused on every run until you empty it.
 Quitting the app cancels a backup in progress and waits for it to exit. See
 [Automatic backups](storage-and-backup.md#automatic-backups) and, to go back
 to one, [Restoring an automatic backup](storage-and-backup.md#restoring-an-automatic-backup).
@@ -178,7 +183,8 @@ handler exists, so a normal browser behaves exactly as before. The contract is
   cancels that navigation and does what the connect screen's button does; it is
   not a bridge message. Needs you's **Show host log** opens
   `hivemind-server://hosts-log` the same way, which the app forwards to
-  Hivemind Server. Needs you's **Retry** of a host is a bridge message
+  Hivemind Server, and so does its **Show backups folder**
+  (`hivemind-server://backups`). Needs you's **Retry** of a host is a bridge message
   (`host-retry`), which goes to the broker over its authenticated socket, and
   so is its **Wake up** of an agent that is not listening (`terminal-wake`),
   which types one line and Return into that agent's own session.
@@ -556,9 +562,11 @@ The apps do not change the [Local Human security boundary](local-human-security.
 - `hivemind-server://start` can be opened by any app or page (a browser asks
   first). It only starts the server, as the menu's **Start Server** does.
   `hivemind-server://hosts-log` only opens the Hosts log, as the menu's **Show
-  Hosts Log** does, and `hivemind://needs-you` only shows the Needs you view in
-  Hivemind.app. No URL reconnects a host or ends a session: those go through the
-  broker's socket.
+  Hosts Log** does, `hivemind-server://backups` only shows the backups folder in
+  Finder, as **Show Backups in Finder** does, and `hivemind://needs-you` only
+  shows the Needs you view in Hivemind.app. No URL reconnects a host, ends a
+  session or runs a backup: reconnecting and ending go through the broker's
+  socket, and **Try Backup Again** is in the menu only.
 
 - **Pull request watches**: Hivemind Server.app runs `gh pr view` under your
   `gh` login for the pull requests tasks watch, only for a listed watch whose
