@@ -4,6 +4,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import * as sqlite from "node:sqlite";
+import type { BackupProblemKind } from "../shared/backups.ts";
 import { packageVersion } from "../shared/package-root.ts";
 import { schemaVersion } from "./migrations/index.ts";
 import { preparePrivateDatabase } from "./private-database.ts";
@@ -76,6 +77,20 @@ export type BackupResult =
     removed: string[]; notRemoved: string[];
   }
   | { status: "busy"; lastMessageAt: string; quietMinutes: number };
+
+/**
+ * What `hivemind backup --json` prints when it makes no backup: why (BACKUP_PROBLEM_KINDS, which Hivemind Server.app
+ * shows in Needs you and its menu), and the error it also writes to stderr.
+ */
+export type BackupFailure = { status: "failed"; problem: BackupProblemKind; error: string };
+
+/** A backups folder refused before anything is written (checkBackupsFolder), and why. */
+export class BackupFolderError extends Error {
+  constructor(message: string, readonly problem: Exclude<BackupProblemKind, "failed">) {
+    super(message);
+    this.name = "BackupFolderError";
+  }
+}
 
 /** The manifest each backup carries (`backup.json`). */
 export type BackupManifest = {
@@ -239,17 +254,20 @@ export function isBackupsFolder(folder: string): boolean {
  */
 export function checkBackupsFolder(home: string, to: string): string {
   const given = path.resolve(to);
+  const refuse = (message: string) => new BackupFolderError(message, "folder");
   const stat = lstatSync(given, { throwIfNoEntry: false });
-  if (stat?.isSymbolicLink()) throw new Error(`${given} is a symbolic link; give the backups folder itself`);
-  if (stat && !stat.isDirectory()) throw new Error(`${given} is not a folder`);
+  if (stat?.isSymbolicLink()) throw refuse(`${given} is a symbolic link; give the backups folder itself`);
+  if (stat && !stat.isDirectory()) throw refuse(`${given} is not a folder`);
   const folder = realTarget(given);
   const data = realpathSync.native(home);
-  if (inside(folder, data)) throw new Error("Backups cannot go inside the data folder");
-  if (inside(data, folder)) throw new Error("The backups folder cannot hold the data folder");
+  if (inside(folder, data)) throw refuse("Backups cannot go inside the data folder");
+  if (inside(data, folder)) throw refuse("The backups folder cannot hold the data folder");
   if (stat) {
-    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) throw new Error(`${given} belongs to another user`);
-    if (!isBackupsFolder(folder) && readdirSync(folder).some(entry => !FINDER_FILES.has(entry)))
-      throw new Error(`${given} holds other files and is not a Hivemind backups folder; choose a new or an empty folder`);
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) throw refuse(`${given} belongs to another user`);
+    if (!isBackupsFolder(folder) && readdirSync(folder).some(entry => !FINDER_FILES.has(entry))) {
+      throw new BackupFolderError(`${given} holds other files and is not a Hivemind backups folder; choose a new or an empty folder`,
+        "folder-in-use");
+    }
   }
   return folder;
 }
@@ -382,18 +400,34 @@ export type BackupCommandIO = { home: string; out: (line: string) => void; signa
 /**
  * `hivemind backup`: one backup of HIVEMIND_HOME, printed as one line (JSON with `--json`, which Hivemind Server.app
  * reads). Returns the exit status: 0, or BUSY_EXIT when `--quiet` found the hive busy. SIGTERM and SIGINT cancel the
- * copy and remove what it wrote.
+ * copy and remove what it wrote. A run that fails throws, as before; with `--json` it first prints why
+ * (BackupFailure), so that Server.app can tell a backups folder in use from any other failure. A cancelled run prints
+ * nothing: whoever cancelled it knows why.
  */
 export async function backupCommand(argv: string[], io: BackupCommandIO): Promise<number> {
-  const options = parseBackupArgs(argv, io.home);
+  const json = argv.includes("--json");
   const controller = new AbortController();
+  try {
+    return await backUp(argv, io, json, controller);
+  } catch (error) {
+    if (json && !controller.signal.aborted) {
+      const failure: BackupFailure = { status: "failed", problem: error instanceof BackupFolderError ? error.problem : "failed",
+        error: error instanceof Error ? error.message : String(error) };
+      io.out(JSON.stringify(failure));
+    }
+    throw error;
+  }
+}
+
+async function backUp(argv: string[], io: BackupCommandIO, json: boolean, controller: AbortController): Promise<number> {
+  const options = parseBackupArgs(argv, io.home);
   const cancel = () => controller.abort();
   const signals = io.signals ?? process;
   signals.once("SIGTERM", cancel);
   signals.once("SIGINT", cancel);
   try {
     const result = await runBackup({ ...options, signal: controller.signal, ...(io.now ? { now: io.now } : {}) });
-    if (argv.includes("--json")) io.out(JSON.stringify(result));
+    if (json) io.out(JSON.stringify(result));
     else if (result.status === "busy") {
       io.out(`No backup: the hive is busy (last message at ${result.lastMessageAt}, quiet period ${result.quietMinutes} min).`);
     } else {

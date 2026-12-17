@@ -4,7 +4,8 @@ import Foundation
 // `hivemind backup` with its bundled Node.js once a day: a consistent copy of hive.db taken with SQLite's backup API,
 // into `<data folder>-backups`, keeping the last 7. It prefers a quiet hive (no message for 10 minutes) and waits up to
 // 6 hours past the due time for one; the copy is throttled either way. The result goes to the server log, and the menu
-// shows when the last backup was made.
+// shows when the last backup was made. Backups that fail are shown where Human looks, with what to do: in the menu,
+// and in Needs you (docs/needs-you.md#backup), which BackupReportService tells the server about.
 
 public enum BackupPolicy {
   /// A backup is due this long after the newest one; the first one at once.
@@ -99,7 +100,7 @@ public enum BackupFolder {
   }
 }
 
-/// What `hivemind backup --json` prints: one line.
+/// What `hivemind backup --json` prints: one line, `ok`, `busy`, or `failed` before the error it writes to stderr.
 struct BackupRunOutput: Decodable {
   let status: String
   let name: String?
@@ -109,6 +110,66 @@ struct BackupRunOutput: Decodable {
   let removed: [String]?
   /// Older backups the run could not remove; the next run tries again.
   let notRemoved: [String]?
+  /// Why a `failed` run made no backup (BackupFailure.Kind), and its error.
+  let problem: String?
+  let error: String?
+}
+
+/// Why the backups fail, while they do (docs/needs-you.md#backup).
+public struct BackupFailure: Equatable, Sendable {
+  /// `hivemind backup --json`'s `problem` (src/shared/backups.ts BACKUP_PROBLEM_KINDS): the backups folder holds other
+  /// files and is not a backups folder yet, it cannot be one (a link, a file, another user's), or the run failed.
+  public enum Kind: String, Sendable { case folderInUse = "folder-in-use", folder, failed }
+
+  public let kind: Kind
+  /// The command's error line, or why it could not start.
+  public let message: String
+  /// The first failure since the last backup that succeeded: backups that keep failing are one problem.
+  public let since: Date
+}
+
+/// What `PUT /api/launcher/backup` carries (src/shared/backups.ts backupReportSchema): the backups that fail, while they
+/// do, and when the newest one was made. Both keys are always sent, null when there is nothing to say.
+public struct BackupReport: Encodable, Equatable, Sendable {
+  /// The longest message and folder the server takes, in UTF-16 code units (BACKUP_LIMITS).
+  nonisolated public static let maxMessage = 300
+  nonisolated public static let maxFolder = 512
+
+  public struct Problem: Encodable, Equatable, Sendable {
+    public let kind: String
+    /// One line of visible text, at most `maxMessage`.
+    public let message: String
+    /// The backups folder as the menu shows it (`~/.hivemind-backups`), at most `maxFolder`.
+    public let folder: String
+    /// Unix ms.
+    public let since: Int64
+
+    public init(kind: BackupFailure.Kind, message: String, folder: String, since: Date) {
+      self.kind = kind.rawValue
+      self.message = visibleLine(message, max: BackupReport.maxMessage, fallback: kind.rawValue)
+      self.folder = visibleLine(folder, max: BackupReport.maxFolder, fallback: "the backups folder")
+      self.since = BackupReport.unixMs(since)
+    }
+  }
+
+  public let problem: Problem?
+  /// Unix ms.
+  public let lastBackupAt: Int64?
+
+  public init(problem: Problem?, lastBackupAt: Date?) {
+    self.problem = problem
+    self.lastBackupAt = lastBackupAt.map(Self.unixMs)
+  }
+
+  static func unixMs(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded(.down)) }
+
+  private enum CodingKeys: String, CodingKey { case problem, lastBackupAt }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(problem, forKey: .problem)
+    try container.encode(lastBackupAt, forKey: .lastBackupAt)
+  }
 }
 
 /// Runs the daily backup of the server's data folder, one at a time, only while the server runs.
@@ -126,8 +187,10 @@ public final class BackupService {
 
   /// When the newest complete backup of the current data folder was taken; nil when there is none.
   public private(set) var lastBackup: Date?
+  /// Why the backups fail, since when; cleared by the next backup that succeeds.
+  public private(set) var failure: BackupFailure?
   /// Why the last run failed; cleared by the next backup that succeeds.
-  public private(set) var lastFailure: String?
+  public var lastFailure: String? { failure?.message }
   /// Older backups the last backup could not remove (retention); the next one tries again.
   public private(set) var notRemoved: [String] = []
   public var isRunning: Bool { child != nil }
@@ -230,17 +293,63 @@ public final class BackupService {
     launch(server, waitForQuiet: now < due.addingTimeInterval(BackupPolicy.maxWaitForQuiet))
   }
 
-  /// The menu's lines: when the last backup was made (or that one runs now), why the last run failed, and older
-  /// backups it could not remove.
+  /// The menu's lines: when the last backup was made (or that one runs now), why the backups fail and what to do, and
+  /// older backups the last one could not remove.
   public func menuLines(format: (Date) -> String) -> [String] {
     var lines = [isRunning ? "Backing up…" : "Last backup: \(lastBackup.map(format) ?? "none yet")"]
-    // Until the server restarts on a data folder chosen meanwhile, the previous folder's failure is not this one's.
-    let current = stateFolder == nil || stateFolder == folder.path
-    if current, let lastFailure { lines.append("Backup failed: \(lastFailure)") }
-    if current, !notRemoved.isEmpty {
+    if let failure = currentFailure {
+      switch failure.kind {
+      case .folderInUse:
+        lines.append("Backup failed: \(shownFolder) holds other files")
+        lines.append("Empty it (move its files elsewhere), then Try Backup Again")
+      case .folder:
+        lines.append("Backup failed: \(failure.message)")
+        lines.append("Replace \(shownFolder) with an empty folder, then Try Backup Again")
+      case .failed:
+        lines.append("Backup failed: \(failure.message)")
+      }
+    }
+    if isCurrent, !notRemoved.isEmpty {
       lines.append("Could not remove \(notRemoved.count) old backup\(notRemoved.count == 1 ? "" : "s"); see Show Logs")
     }
     return lines
+  }
+
+  /// The backups of the current data folder fail: the menu offers Try Backup Again, and Needs you lists them.
+  public var isFailing: Bool { currentFailure != nil }
+
+  /// Whether Try Backup Again can run one now: the backups fail, none runs, and the server does.
+  public var canRetry: Bool { isFailing && child == nil && serverRunning() }
+
+  /// What Needs you shows (docs/needs-you.md#backup): the current folder's failure, and when its newest backup was made.
+  public var report: BackupReport {
+    BackupReport(problem: currentFailure.map { BackupReport.Problem(kind: $0.kind, message: $0.message, folder: shownFolder,
+                                                                    since: $0.since) },
+                 lastBackupAt: lastBackup)
+  }
+
+  /// Try Backup Again (the menu, while the backups fail): a backup now, on a busy hive too, rather than at the next try
+  /// an hour after the failure, once Human emptied or replaced the folder. Nothing while one runs or the server does not.
+  public func retryNow() {
+    guard started, canRetry, let server = server() else { return }
+    followDataFolder()
+    refreshLastBackup()
+    notBefore = nil
+    schedule(after: BackupPolicy.checkInterval)
+    launch(server, waitForQuiet: false)
+  }
+
+  /// Until the server restarts on a data folder chosen meanwhile, the previous folder's state is not this one's.
+  private var isCurrent: Bool { stateFolder == nil || stateFolder == folder.path }
+  private var currentFailure: BackupFailure? { isCurrent ? failure : nil }
+  /// The backups folder as the menu shows it: `~/.hivemind-backups`.
+  private var shownFolder: String { shown(folder.standardizedFileURL.path) }
+
+  /// A path, or an error line naming one, with the home folder as `~`.
+  private func shown(_ text: String) -> String {
+    let homePath = home.standardizedFileURL.path
+    guard homePath.count > 1 else { return text }
+    return text.replacingOccurrences(of: homePath + "/", with: "~/")
   }
 
   // MARK: Running
@@ -252,7 +361,7 @@ public final class BackupService {
     guard current != stateFolder else { return }
     if stateFolder != nil {
       notBefore = nil
-      lastFailure = nil
+      failure = nil
       notRemoved = []
       reportedWaiting = false
       onChange?()
@@ -332,25 +441,29 @@ public final class BackupService {
       }
       return
     }
+    let output = stdout.last.flatMap { try? JSONDecoder().decode(BackupRunOutput.self, from: Data($0.utf8)) }
     guard exit.reason == .exited, exit.status == 0 else {
       // The command prints its error as one line; a crash's stack frames and Node's version footer are not the reason.
-      let reason = stderr.last(where: ServerOutput.isError).map { String($0.prefix(200)) }
-      fail(reason ?? "hivemind backup \(exit)")
+      // With --json it said why first: a backups folder in use is not any failure, and Human can do something about it.
+      let said = output?.status == "failed" ? output : nil
+      let reason = stderr.last(where: ServerOutput.isError) ?? said?.error
+      fail(reason ?? "hivemind backup \(exit)", kind: said?.problem.flatMap(BackupFailure.Kind.init(rawValue:)) ?? .failed)
       return
     }
-    let output = stdout.last.flatMap { try? JSONDecoder().decode(BackupRunOutput.self, from: Data($0.utf8)) }
     notBefore = nil
     reportedWaiting = false
-    lastFailure = nil
+    failure = nil
     notRemoved = output?.notRemoved ?? []
     lastBackup = output?.name.flatMap(BackupFolder.date(fromName:)) ?? BackupFolder.latest(in: folder) ?? scheduler.now()
     log(Self.summary(output))
   }
 
-  private func fail(_ message: String) {
-    lastFailure = message
+  /// `message` is kept with the home folder as `~` (the menu and Needs you show it), cut to 200 characters.
+  private func fail(_ message: String, kind: BackupFailure.Kind = .failed) {
+    // Backups that keep failing are one problem, since the first failure: Needs you lists it once.
+    failure = BackupFailure(kind: kind, message: String(shown(message).prefix(200)), since: failure?.since ?? scheduler.now())
     notBefore = scheduler.now().addingTimeInterval(BackupPolicy.retryAfterFailure)
-    log("failed: \(message); next try in \(Int(BackupPolicy.retryAfterFailure / 60)) minutes")
+    log("failed: \(failure?.message ?? message); next try in \(Int(BackupPolicy.retryAfterFailure / 60)) minutes")
   }
 
   static func summary(_ output: BackupRunOutput?) -> String {
@@ -364,5 +477,81 @@ public final class BackupService {
       line += "; could not remove \(kept.joined(separator: ", ")) (the next backup tries again)"
     }
     return line
+  }
+}
+
+/// Tells the server whether the daily backups fail (`PUT /api/launcher/backup`), for Needs you (docs/needs-you.md#backup):
+/// whenever the report changes and to every new server, which holds it in memory only. One post at a time; a failed one
+/// is retried after 2 s, doubling to a minute, while the server stays the same.
+@MainActor
+public final class BackupReportService {
+  nonisolated public static let path = "/api/launcher/backup"
+
+  private let server: @MainActor () -> LauncherService.Server?
+  private let report: @MainActor () -> BackupReport?
+  private let http: any LauncherHTTP
+  private let now: @Sendable () -> Date
+  private let log: (@MainActor (String) -> Void)?
+  private var postedServer: LauncherService.Server?
+  private var postedReport: BackupReport?
+  private var posting: Task<Void, Never>?
+  private var postAgain = false
+  private var stopped = false
+
+  public init(server: @escaping @MainActor () -> LauncherService.Server?, report: @escaping @MainActor () -> BackupReport?,
+              http: any LauncherHTTP = URLSessionLauncherHTTP(), now: @escaping @Sendable () -> Date = Date.init,
+              log: (@MainActor (String) -> Void)? = nil) {
+    self.server = server; self.report = report; self.http = http; self.now = now; self.log = log
+  }
+
+  /// The backups' state may have changed.
+  public func changed() { schedulePost() }
+
+  /// A new server holds no report yet; it gets the current one, also when the backups work, so that it knows they do.
+  public func serverChanged() { schedulePost() }
+
+  public func stop() {
+    stopped = true
+    posting?.cancel()
+  }
+
+  /// Sends the report when the current server's differs. Exposed for fake HTTP tests; a live run uses the same path.
+  public func postOnce() async throws {
+    guard let current = server(), let report = report() else { return }
+    if postedServer != current { postedServer = current; postedReport = nil }
+    guard report != postedReport else { return }
+    guard await http.verifies(current), server() == current else { throw BrokerFiles.Failure("backup server verification failed") }
+    let (status, _) = try await http.signed(current, method: "PUT", path: Self.path, body: try JSONEncoder().encode(report),
+                                            timeout: 5, now: now())
+    guard status == 200 else { throw BrokerFiles.Failure("backup report HTTP \(status)") }
+    if postedServer == current { postedReport = report }
+  }
+
+  /// Waits for the post in flight. For tests.
+  public func settle() async {
+    while let posting { await posting.value }
+  }
+
+  private func schedulePost() {
+    guard !stopped else { return }
+    guard posting == nil else { postAgain = true; return }
+    posting = Task { [weak self] in
+      var delay: Duration = .seconds(2)
+      while !Task.isCancelled {
+        guard let self else { return }
+        self.postAgain = false
+        guard let current = self.server() else { break }
+        do {
+          try await self.postOnce()
+          if !self.postAgain { break }
+        } catch {
+          guard self.server() == current else { delay = .seconds(2); continue }
+          self.log?("[needs-you] the backup state did not reach the server (\(error.localizedDescription)); retrying")
+          try? await Task.sleep(for: delay)
+          delay = min(delay * 2, .seconds(60))
+        }
+      }
+      self?.posting = nil
+    }
   }
 }

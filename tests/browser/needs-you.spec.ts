@@ -55,6 +55,7 @@ const view = (revision: string, withQuestion = true, withFinished = true): Needs
   settings: { disconnectedAfterMs: 6 * 3_600_000, stalledAfterMs: 10 * 60_000 },
   hosts: [{ kind: "host", id: "host:h:unreachable:1", since: now - 600_000, host: { id: "h", label: "Build Mac" },
     problem: { kind: "unreachable", message: "The SSH connection timed out." } }],
+  backup: null,
   projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, moreQuestions: 0, moreAuthorizations: 0, jobs: [job],
     rules: { revision: 1, count: 2 },
     running: { tasks: 1, brains: 1, workers: 1, checkpoint: { taskId: "t1", channelId: room.id, workerName: "Forge",

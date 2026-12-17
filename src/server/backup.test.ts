@@ -11,7 +11,7 @@ import { test, type TestContext } from "node:test";
 import { Hive } from "./hive.ts";
 import {
   BUSY_EXIT, FOLDER_MARKER, MANIFEST, backupCommand, backupName, backupsFolder, canBackUp, listBackups, parseBackupArgs,
-  readBackup, runBackup, writePrivateFile, type BackupManifest,
+  readBackup, runBackup, writePrivateFile, type BackupFailure, type BackupManifest,
 } from "./backup.ts";
 import { Storage } from "./storage.ts";
 import { countRows, updateRows } from "./test-fixtures.ts";
@@ -278,6 +278,40 @@ test("the command prints one JSON line and exits 75 when the hive is busy", { sk
   assert.ok(existsSync(path.join(saved.folder, MANIFEST)));
   assert.equal(await backupCommand(["--to", path.join(f.root, "elsewhere")], io), 0);
   assert.match(out.pop()!, /^Backup saved to .*elsewhere.* MiB database, \d+\.\d s\)\.$/);
+});
+
+test("#533: with --json, a run that makes no backup first says why: a folder in use, a folder that cannot be one, or another failure", { skip }, async t => {
+  const f = fixture(t);
+  const out: string[] = [];
+  const io = { home: f.home, out: (line: string) => out.push(line), signals: new EventEmitter() };
+  const failure = async (argv: string[], error: RegExp) => {
+    await assert.rejects(backupCommand(argv, io), error, "the command still fails, its error on stderr");
+    return JSON.parse(out.pop()!) as BackupFailure;
+  };
+  // The default folder already holds files of another tool: every run is refused, before the hive is even looked at.
+  mkdirSync(f.folder);
+  writeFileSync(path.join(f.folder, "notes.txt"), "not a backup");
+  for (const argv of [["--json"], ["--json", "--quiet", "10"]]) {
+    const inUse = await failure(argv, /holds other files and is not a Hivemind backups folder/);
+    assert.deepEqual([inUse.status, inUse.problem], ["failed", "folder-in-use"]);
+    assert.ok(inUse.error.startsWith(`${f.folder} holds other files`), inUse.error);
+  }
+  assert.deepEqual(readdirSync(f.folder), ["notes.txt"], "nothing was written there");
+  // A link, a file, a folder overlapping the data folder: none can be a backups folder.
+  symlinkSync(f.root, path.join(f.root, "link"));
+  writeFileSync(path.join(f.root, "file"), "");
+  for (const to of [path.join(f.root, "link"), path.join(f.root, "file"), path.join(f.home, "backups")])
+    assert.equal((await failure(["--json", "--to", to], /symbolic link|is not a folder|inside the data folder/)).problem, "folder");
+  // Anything else: bad arguments, no database.
+  rmSync(f.folder, { recursive: true });
+  assert.deepEqual(await failure(["--json", "--keep", "0"], /--keep takes a whole number/),
+    { status: "failed", problem: "failed", error: `--keep takes a whole number from 1 to 366. Usage: hivemind backup [--to FOLDER] [--keep N] [--quiet MINUTES] [--json]` });
+  const noDatabase = { ...io, home: path.join(f.root, "empty") };
+  await assert.rejects(backupCommand(["--json"], noDatabase), /No database at/);
+  assert.equal((JSON.parse(out.pop()!) as BackupFailure).problem, "failed");
+  // Without --json, nothing but the error.
+  await assert.rejects(backupCommand(["--to", path.join(f.root, "link")], io), /symbolic link/);
+  assert.deepEqual(out, []);
 });
 
 test("refusals: no database, a folder inside the data folder, bad arguments", { skip }, async t => {
