@@ -43,7 +43,7 @@ many items of the kind fell in each group:
 | --- | --- | --- | --- | --- | --- |
 | Questions | The agent asks a [question set](questions.md) | You answer it | | Closed unanswered: its agent left, or its task went to another agent or ended | `question_sets` (`created_at`, `answered_at`) |
 | Authorization requests | The agent asks you for [authorization](authorization-rules.md); for a request the rules leave to a brain ([Brain approves](authorization-rules.md#brain-approves)), when it escalates to you | You approve, deny or answer in words | | Closed unanswered, as a question | `question_sets` (`created_at`, `escalated_at`, `answered_at`, and the answer's author) |
-| Blocked tasks | The worker blocks a task that was not blocked (`task_event` `block`) | You cancel it | The worker accepts again or submits a result, or the brain revises it | Old history: the task left blocked without a task event | `task_events` |
+| Blocked tasks | The worker blocks a task that was not blocked (`task_event` `block`) | You cancel it | The worker accepts again or submits a result, or the brain revises or cancels it | Old history: the task left blocked without a task event | `task_events` |
 | Not listening | Needs you lists the agent (its threshold passed) | It listens again (or its mail is read) within 5 minutes of a Wake up whose line was sent | It listens again (or its mail is read) otherwise | It went offline, was archived or removed; you raised the threshold; a restart | `needs_you_episodes` |
 | Disconnected sessions | Needs you lists the session (its threshold passed) | | The agent reconnects or the session ends | The agent was archived or removed; you raised the threshold; a restart | `needs_you_episodes` |
 | Host problems | Needs you lists the host (after its grace period) | | The host is fine again | You removed the host; a restart | `needs_you_episodes`, over all projects only |
@@ -62,8 +62,12 @@ wait goes on under the same block, whether the relaunch starts or fails: it ends
 blocked. History from before task pause was removed may hold your pauses: a pause took the task out of Needs you, a
 resume that put it back to blocked continued the same wait (its time includes the pause), and a cancel ended it as yours.
 A pause still held when task pause was removed was ended by the upgrade: a hard pause that had stopped the worker's
-session cancelled the task, which ended the wait as yours, and any other put the task back to blocked, so the same wait
-goes on until something takes the task out.
+session cancelled the task, which ended the wait as yours, unless your resume was starting then, and any other put the
+task back to blocked, so the same wait goes on until something takes the task out (also when that starting resume
+failed after the upgrade). The brain that assigned the task can cancel it with the same event as yours
+(#541): that cancel ends the wait as left otherwise, not as yours. A pause before it in the task's history had been
+ended by the upgrade, since brains can cancel only from a later version, so the wait runs from the block to the
+brain's cancel.
 
 A not-listening episode that left Needs you only because you raised the threshold, or because its agent went offline, is
 unresolved: the agent did not start listening, whatever Wake up did before. Any other request from the agent (reading its
@@ -210,7 +214,9 @@ Human UI (Human only; agents get 403):
   timed from its escalation, one escalated and waiting, one Human decided before the brain; the open ones closed by a
   cancel), blocks by reason and their waits (a block while blocked, one that began before the window, one still waiting,
   one ended by Human or by the worker), a blocked task whose worker is relaunched (started, or failed) waiting on under
-  its block until the worker takes it up or Human cancels it, a pause and resume from before #474 in its history, tasks
+  its block until the worker takes it up or Human cancels it, a pause and resume from before #474 in its history, a
+  blocked task its brain cancels or revises (left otherwise, also after a pause the upgrade ended, and after a hard
+  pause whose resume was starting at the upgrade and failed since), tasks
   and rework, status checks per
   project (join notices and answers apart; untargeted public chat, a mention in a public channel, a private channel with
   and without agents), not-listening episodes with their wake-ups, one closed as interrupted by a restart, and ones left

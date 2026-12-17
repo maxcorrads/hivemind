@@ -73,6 +73,26 @@ test('real MCP clients receive/accept/result/review an assignment and HTTP reads
     const read = await fetch(`http://127.0.0.1:${port}/api/agent/tasks/${taskId}`, { headers: { authorization: `Bearer ${brain.token}` } });
     assert.equal((await read.json() as { task: { state: string } }).task.state, 'accepted_complete');
     assert.equal(hive.messageQueries.listMessages(brain.agent, assigned.task.channelId, { threadId: taskId }).messages.filter(m => m.taskEvent).length, 6);
+
+    // The assigning brain cancels a task with its reason (#541): its worker cannot, and receives the cancel as mail.
+    const second = hive.tasks.assign(brain.agent, { requestId: 'mcp-second', worker: worker.agent.name,
+      contract: { objective: 'Check lexer fixture', scope: [], nonGoals: [], acceptanceCriteria: ['Tests pass'], evidenceSeqs: [] } }).task;
+    const cancel = { taskId: second.id, requestId: 'mcp-cancel', expectedRevision: 1, action: { type: 'cancel', reason: 'No longer needed' } };
+    const workerCancel = await assignee.callTool({ name: 'task_event', arguments: { ...cancel, requestId: 'worker-cancel' } });
+    assert.equal(workerCancel.isError, true);
+    assert.match(JSON.stringify(workerCancel.content), /assigning brain or the assigned worker/);
+    const cancelled = await call(assigner, 'task_event', cancel);
+    assert.equal(cancelled.task.state, 'cancelled');
+    assert.equal(cancelled.task.cancellation.reason, 'No longer needed');
+    type Entry = { taskEvent?: { taskId: string; actorRole: string; action: { type: string } } };
+    let received: Entry | undefined;
+    for (let wakes = 0; !received && wakes < 4; wakes++) {
+      const mail = await call(assignee, 'wait', {});
+      received = (mail.mail as Entry[]).find(entry => entry.taskEvent?.taskId === second.id && entry.taskEvent.action.type === 'cancel');
+      await call(assignee, 'ack_delivery', { deliveryId: mail.delivery.id });
+    }
+    assert.deepEqual(received?.taskEvent?.action, { type: 'cancel', reason: 'No longer needed' });
+    assert.equal(received?.taskEvent?.actorRole, 'brain');
   } finally {
     for (const client of clients) await client.close();
     server.shutdown(); server.server.closeAllConnections(); hive.db.close(); rmSync(dir, { recursive: true, force: true });

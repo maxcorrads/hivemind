@@ -11,6 +11,9 @@ import { STORED_TASK_ENVELOPE_MAX, TASK_ENVELOPE_MAX_BYTES, assignTaskSchema, ta
 type Row = { id: string; channel_id: string; worker_id: string; dispatch_seq: number; received_at: number | null; snapshot: string };
 type StoredEvent = { message_id: string; task_id: string; request_hash: string };
 
+/** The states a cancel finds the task already finished in. */
+const FINISHED_STATES: readonly TaskState[] = ['accepted_complete', 'cancelled', 'rejected'];
+
 const blockReason = (value: unknown): BlockReason | null =>
   typeof value === 'string' && (BLOCK_REASONS as readonly string[]).includes(value) ? value as BlockReason : null;
 
@@ -263,7 +266,7 @@ export class TaskStore {
     this.transaction(() => {
       const task = this.get(actor, taskId);
       duplicate = this.retry(actor, input.requestId, hash, action.type === 'revise' ? hashed : undefined); if (duplicate) return;
-      const brainAction = action.type === 'revise' || action.type === 'review';
+      const brainAction = action.type === 'revise' || action.type === 'review' || action.type === 'cancel';
       if (brainAction ? actor.role !== 'brain' || actor.id !== task.assignerId : actor.role !== 'worker' || actor.id !== task.workerId)
         throw new HiveError(403, 'This event belongs to the assigning brain or the assigned worker');
       if (!this.deps.channels.canPost(actor, this.deps.channels.getChannel(task.channelId))) throw new HiveError(403, 'Cannot post in this task channel');
@@ -289,6 +292,11 @@ export class TaskStore {
         }
         task.review = { reviewerId: actor.id, decision: action.decision, summary: action.summary };
         task.state = action.decision === 'accepted' ? 'accepted_complete' : 'changes_requested';
+      } else if (action.type === 'cancel') {
+        // The assigning brain's cancel (#541), as Human's (`control`): its reason enters the thread with the event.
+        if (FINISHED_STATES.includes(task.state)) throw new HiveError(409, 'Task is already finished');
+        task.state = 'cancelled';
+        task.cancellation = { reason: action.reason, at: Date.now() };
       } else if (action.type === 'accept') {
         if (!['sent', 'delivered', 'blocked', 'changes_requested'].includes(task.state)) throw new HiveError(409, 'Task cannot be accepted in its current state');
         task.state = 'accepted';
@@ -318,11 +326,14 @@ export class TaskStore {
         ...(action.type === 'checkpoint' ? { checkpointVersion: task.checkpoint!.version } : {}),
         ...(action.type === 'revise' ? { authorization: this.deps.authorization.snapshot(this.deps.channels.getChannel(task.channelId).projectId) } : {}),
         action }, input.requestId, hash, false);
-      if (task.state === 'accepted_complete') this.deps.workerOrchestration.archiveFinishedTask(task.id, task.workerId);
+      if (task.state === 'accepted_complete' || action.type === 'cancel') this.deps.workerOrchestration.archiveFinishedTask(task.id, task.workerId);
     });
     return duplicate! ?? this.published(actor, taskId, messageId);
   }
-  /** Human task control is a structured task event, fenced by revision and idempotency key: Human cancels a task. */
+  /**
+   * Human task control is a structured task event, fenced by revision and idempotency key: Human cancels a task. The
+   * assigning brain cancels its own with a task event instead (`event`, #541); Human keeps this control over every task.
+   */
   control(actor: Agent, taskId: string, raw: unknown) {
     if (actor.role !== 'human') throw new HiveError(403, 'Only Human controls tasks');
     const parsed = taskControlSchema.safeParse(raw);
@@ -334,8 +345,7 @@ export class TaskStore {
       duplicate = this.retry(actor, input.requestId, hash); if (duplicate) return;
       if (input.expectedRevision !== task.revision) throw new HiveError(409, 'Task changed; reload its current revision');
       const action = input.action;
-      if (['accepted_complete', 'cancelled', 'rejected'].includes(task.state))
-        throw new HiveError(409, 'Task is already finished');
+      if (FINISHED_STATES.includes(task.state)) throw new HiveError(409, 'Task is already finished');
       task.state = 'cancelled';
       task.cancellation = { reason: action.reason, at: Date.now() };
       task.revision++;

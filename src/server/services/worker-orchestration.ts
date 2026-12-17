@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { HiveError, type Agent } from "../../shared/types.ts";
+import { ARCHIVED_SUFFIX, HiveError, type Agent } from "../../shared/types.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../../shared/worker-orchestration.ts";
 import { hashedContract } from "../../shared/tasks.ts";
 import { effectiveSoftware, softwareFamily } from "../../shared/launch-prompt.ts";
@@ -218,8 +218,11 @@ export class WorkerOrchestration {
     const parsed = releaseWorkerSchema.safeParse(raw);
     if (!parsed.success) throw new HiveError(400, `Invalid release_worker: ${parsed.error.message}`);
     const input = parsed.data;
+    // A task or its thread shows an archived worker by its label (agentLabel), as the response to the accepted review or
+    // the cancel that archived it does: "Forge (archived)" names Forge.
+    const name = input.worker.endsWith(ARCHIVED_SUFFIX) ? input.worker.slice(0, -ARCHIVED_SUFFIX.length) : input.worker;
     return this.deps.storage.transaction(() => {
-      const worker = this.deps.identity.findAgentByName(input.worker);
+      const worker = this.deps.identity.findAgentByName(name);
       if (!worker || worker.projectId !== brain.projectId || !worker.templateId || worker.role !== "worker")
         throw new HiveError(404, "Task-bound worker not found in this project");
       const row = this.db.prepare("SELECT id, brain_id, task_id FROM launch_requests WHERE agent_id=? ORDER BY requested_at DESC, rowid DESC LIMIT 1")
