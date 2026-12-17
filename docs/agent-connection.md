@@ -224,6 +224,19 @@ is offline, the request goes to Human. See [Brain approves](authorization-rules.
 agent's MCP client after upgrading so that brains list the tool, and ask running agents for `whoami` with
 `orders=true`: the orders say how to ask and how to decide.
 
+### A brain's own requests (#542)
+
+The rules now cover a brain's own authorization requests too. Under a rule set to Brain approves, a brain's request
+goes to another brain of the project that is online, never back to the brain asking, and to Human when none is: in
+the conversation it was asked in when that brain can read it, otherwise in #brains. `ask_human` returns that brain's
+name as `approver`, and `channelId`/`rootId` say where the request is. The deciding brain gets it through `wait` with
+`authorizationRequest` (without `contractVersion`) and decides it with `decide_authorization`, as it decides a
+worker's; the brain that asked receives the decision as `questionAnswer`. A brain may name a custom rule set to Brain
+approves with `approver: "brain"` and `rule`, as a worker does. The brains' orders also tell them to file a push as
+`push_branch` and a pull request, drafts included, as `open_pull_request`, never as `other`. No tool or schema
+changes; `decide_authorization`'s description no longer says the request is a worker's. Ask running brains for
+`whoami` with `orders=true` after upgrading. See [Brain approves](authorization-rules.md#brain-approves).
+
 `executionId` is gone from every tool schema. Every channel parameter accepts a UUID, a name or `#name`. The MCP server reports the package version.
 
 `send` with `file` (and `hivemind send --file`) uploads any readable file, of any type, except sensitive ones: anything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`, `~/.docker`, `~/.azure`, `~/.password-store`, `~/.hivemind` (and `HIVEMIND_HOME`, and the data folder of the server the file is sent to, which `GET /api/agent/me` reports as `dataFolder` whatever the MCP's own configuration says) with the backup folders beside it (`…-backups`, `…-backup-*`), the files `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials` and `~/.pgpass`, `.env*` files, SSH private keys (`id_*` without an extension) and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore` and `*.ppk` files. `.env*` means every file whose name starts with `.env`, `.envrc` and `.env-local` included. Both the path as given and its real path (symlinks resolved) are checked. A refused file posts nothing and says why (`upload refused …`).
@@ -532,23 +545,25 @@ permission notes of `worker_templates` and `fetch_file` were added, and with `as
 then with `ask_human`'s file fields (#457), again on 2026-12-16 after the slimming of #471, without
 `set_thread_status` (#472), which took 421 bytes from every list, after six rarely used tools were removed (#473),
 with `watch_pr` (#466), with `decide_authorization` and the authorization marker's `approver` and `rule` (#467), and
-without task dependencies, the `reject` action, `send`'s `traceId` and `react`'s `present` (#474).
+without task dependencies, the `reject` action, `send`'s `traceId` and `react`'s `present` (#474); on 2026-12-17 after
+`decide_authorization`'s description came to cover another brain's request and `ask_human`'s to say the answer comes in
+the result's thread (#542).
 
-| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Without `set_thread_status` (2026-12-16) | After #473 (2026-12-16) | With `watch_pr` (2026-12-16) | With `decide_authorization` (2026-12-16) | Now, after #474 (2026-12-16) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes | 16 tools, 15 875 bytes | 16 tools, 16 135 bytes | 16 tools, 15 490 bytes |
+| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Without `set_thread_status` (2026-12-16) | After #473 (2026-12-16) | With `watch_pr` (2026-12-16) | With `decide_authorization` (2026-12-16) | After #474 (2026-12-16) | Now, after #542 (2026-12-17) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes | 22 tools, 20 264 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes | 22 tools, 20 264 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes | 16 tools, 15 875 bytes | 16 tools, 16 135 bytes | 16 tools, 15 490 bytes | 16 tools, 15 494 bytes |
 
-No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 802 bytes: its
+No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 806 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)
 a model needs to form the call, plus the authorization marker (its action names and the request), which added 272 bytes,
 and the `attachmentIds` of questions and options (#457), which added 177. `send` says that its result gives the
 file's id that `ask_human` takes (68 bytes).
 `watch_pr` costs 592 bytes: a description of what it reports, and a schema of three plain fields (`number` is sent as a
 plain number, without the 56 bytes of safe-integer bounds an integer carries; the server checks the repository and
-the number in full). `decide_authorization` (#467) costs a brain 685 bytes,
-and the authorization marker's `approver` and `rule` 260 more in every list.
+the number in full). `decide_authorization` (#467) costs a brain 657 bytes (685 before #542 shortened its
+description), and the authorization marker's `approver` and `rule` 260 more in every list.
 
 The slimming of #471 took 10% off a brain's list and 11.2% off a worker's, without changing what a call means:
 
@@ -585,6 +600,7 @@ bytes): 24 850 bytes with no role or for a brain, 17 000 for a worker (they were
 file fields the lists came to 421 and 208 bytes under them. Since then the budgets follow the lists down and keep that
 margin: 24 429 and 16 579 bytes without `set_thread_status`, 19 998 and 15 491 without the six tools #473 removed,
 20 590 and 16 083 with `watch_pr`, 21 535 and 16 343 with `decide_authorization` and the marker's new fields, and
-20 709 bytes with no role or for a brain, 15 698 for a worker, after #474. A new tool or a longer definition
+20 709 bytes with no role or for a brain, 15 698 for a worker, after #474, and 20 681 with no role or for a brain
+after #542 (a worker has no `decide_authorization`, so its budget stays). A new tool or a longer definition
 that passes it fails the test, so the list grows on purpose and not unnoticed. The largest tool that remains is
 `task_event` (about 6.8 KB): its `action` lists every shape, which models need to form the call.

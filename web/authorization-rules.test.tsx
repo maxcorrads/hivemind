@@ -124,7 +124,7 @@ test("Human allows actions, adds a rule in their own words, saves them, and remo
   assert.ok(Array.from(f.host.querySelectorAll(".rule-row:not(.rule-custom)")).every(row => f.decision(row as unknown as HTMLElement) === "Ask me"));
   assert.equal(f.button("Save rules")!.disabled, true, "nothing changed yet");
   assert.match(f.host.textContent!, /Brain approves: a worker asks the brain that assigned its task, which approves or denies in your place/);
-  assert.match(f.host.textContent!, /within 10 minutes or is offline\. A brain's own requests always come to you\./);
+  assert.match(f.host.textContent!, /within 10 minutes or is offline\. A brain's own request goes to another brain of\s+the project that is online, never back to the brain asking, and to you when there is none\./);
   // Each row offers the three decisions (#467), Ask me first.
   assert.deepEqual(Array.from(f.fixedRow("Push to a branch other than the default branch").querySelectorAll(".rule-decision label"))
     .map(label => label.textContent?.trim()), ["Ask me", "Brain approves", "Allowed"]);

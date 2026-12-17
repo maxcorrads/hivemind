@@ -91,7 +91,10 @@ export function Inbox({ box, items, unread, filter, loading = false, failed = fa
           trackUi("action.for-you.mark-read"); setMarking(ids => [...ids, m.id]); setError(null);
           onMarkMessage(item).catch(err => setError(String(err.message || err))).finally(() => setMarking(ids => ids.filter(id => id !== m.id)));
         }}>{marking.includes(m.id) ? "Marking…" : "Mark read"}</button>;
-        // An open question set is answered in Needs you (or in its thread): here it is one line.
+        // An open question set is answered in Needs you (or in its thread): here it is one line. An authorization request
+        // the rules leave to a brain is not in Needs you until it escalates: the line names that brain and opens the
+        // thread, where Human may still decide it first.
+        const deciding = m.questionSet?.approver && !m.questionSet.approver.escalated ? m.questionSet.approver : undefined;
         if (m.questionSet?.status === "open") return <article key={m.id}
           className={`inbox-item inbox-card inbox-ask ${item.read ? "read" : "unread"}`} aria-label={questionAsk(m)}>
           <i className="inbox-dot" aria-hidden="true" />
@@ -99,7 +102,10 @@ export function Inbox({ box, items, unread, filter, loading = false, failed = fa
             <strong>{questionAsk(m)}</strong>
             {/* A DM is the asking agent's own: its name says where. */}
             {ch?.type !== "dm" && <span className="inbox-ask-where"> in {ch ? `#${ch.name}` : "a conversation"}</span>}
-            {" · "}<button type="button" className="text-btn inbox-open" onClick={onNeedsYou}>Answer in Needs you</button>
+            {" · "}{deciding
+              ? <><span className="inbox-ask-where">Waiting for <bdi>{deciding.name}</bdi></span>{" · "}
+                <button type="button" className="text-btn inbox-open" onClick={() => onOpen(item)}>Open thread</button></>
+              : <button type="button" className="text-btn inbox-open" onClick={onNeedsYou}>Answer in Needs you</button>}
             {markRead && <> · {markRead}</>}
           </p>
           <time className="inbox-time" dateTime={stamp.toISOString()} title={stamp.toLocaleString()}>{when(m.createdAt)}</time>

@@ -63,7 +63,8 @@ export const questionsSchema = z.array(questionSchema).min(1).max(QUESTION_LIMIT
 /**
  * What an agent sends to ask (MCP `ask_human`, `POST /api/agent/questions`): its own questions, or `authorization` for
  * one action it wants authorized (docs/authorization-rules.md), for which the server builds the card. Human decides
- * it, or the brain that assigned the worker's task when the rules leave the action to that brain.
+ * it, or when the rules leave the action to a brain, the brain that assigned the worker's task, or for a brain's own
+ * request another online brain of the project.
  */
 export const askHumanSchema = z.object({
   questions: questionsSchema.optional(),
@@ -112,12 +113,15 @@ export type QuestionStatus = "open" | "answered" | "closed";
 
 /**
  * The brain that decides an authorization request the rules leave to it (docs/authorization-rules.md): the brain that
- * assigned the asking worker's task. `escalated` once the request went to Human instead, because that brain did not
- * answer in time or was offline; `decided` once that brain decided, with its reason when it gave one.
+ * assigned the asking worker's task, or for a brain's own request another brain of the project (`peer`). `escalated`
+ * once the request went to Human instead, because that brain did not answer in time, was offline or could no longer
+ * read the conversation; `decided` once that brain decided, with its reason when it gave one.
  */
 export type AuthorizationApprover = {
   id: string;
   name: string;
+  /** Another brain of the project, deciding a brain's own request (not the brain that assigned a task). */
+  peer?: true;
   escalated?: { at: number; reason: AuthorizationEscalation };
   decided?: { reason?: string };
 };
@@ -141,7 +145,7 @@ export type QuestionSetView = {
    * (docs/authorization-rules.md#why-a-request-came). Absent for `other` and for requests asked before it was recorded.
    */
   ruleState?: AuthorizationRuleState;
-  /** An authorization request the rules leave to the brain that assigned the task: that brain, and what became of it. */
+  /** An authorization request the rules leave to a brain: that brain, and what became of it. */
   approver?: AuthorizationApprover;
   /**
    * A worker's authorization request in its task's thread: the version of the task contract it was asked under. It
@@ -157,8 +161,8 @@ export type QuestionAnswerView = {
   questionSeq: number;
   answers: Array<QuestionChoice & { header: string }>;
   /**
-   * The answer to an authorization request: what was asked and the decision, by Human or by the brain that assigned
-   * the task (the message's author), with that brain's reason when it gave one.
+   * The answer to an authorization request: what was asked and the decision, by Human or by the brain the rules left
+   * it to (the message's author), with that brain's reason when it gave one.
    */
   authorization?: AuthorizationRequest & { decision: AuthorizationOutcome; reason?: string };
 };
@@ -178,15 +182,15 @@ export type OpenQuestionsPage = { items: OpenQuestionItem[]; hasMore: boolean };
 
 /**
  * What `ask_human` answers: where the set was posted and its state. A retry with the same requestId answers the same.
- * An authorization request names who decides it now (`approver`): `Human`, or the name of the brain that assigned the
- * task.
+ * An authorization request names who decides it now (`approver`): `Human`, or the name of the brain the rules leave
+ * it to.
  */
 export type AskHumanResult = {
   ok: true; id: string; seq: number; channelId: string; rootId: string; requestId: string; status: QuestionStatus;
   approver?: string; duplicate?: true;
 };
 
-/** What `decide_authorization` answers: the request, the decision and the reply that delivered it to the worker. */
+/** What `decide_authorization` answers: the request, the decision and the reply that delivered it to the agent that asked. */
 export type DecideAuthorizationResult = {
   ok: true; questionId: string; questionSeq: number; decision: Exclude<AuthorizationOutcome, "other">;
   id: string; seq: number; duplicate?: true;
@@ -209,21 +213,24 @@ const choiceText = (choice: QuestionChoice) =>
 
 /**
  * Who an authorization request is for, in its body: Human, the brain that assigned the task (`brain`), or Human because
- * that brain is offline (`offline`); with the custom rule set to Brain approves that the worker relies on (`rule`).
+ * that brain is offline (`offline`); for a brain's own request another brain of the project (`peer`), or Human because
+ * no other brain is online (`noBrain`). With the custom rule set to Brain approves that the request relies on (`rule`).
  */
-export type AuthorizationAudience = { to: "human" } | { to: "brain" | "offline"; brain: string; rule?: string };
+export type AuthorizationAudience = { to: "human"; noBrain?: true; rule?: string }
+  | { to: "brain" | "offline"; brain: string; peer?: true; rule?: string };
 
 /**
  * The readable body of a question set: history, search and notifications show it where no card is drawn. Its first
  * line names who the set is for, as it was asked.
  */
 export function questionBody(questions: readonly Question[], authorization?: AuthorizationAudience): string {
+  const who = authorization && authorization.to !== "human" && authorization.peer ? "another brain of this project"
+    : "the brain that assigned this task";
   const head = !authorization ? `Question${questions.length === 1 ? "" : "s"} for Human`
-    : authorization.to === "brain" ? `Authorization request for ${authorization.brain}, the brain that assigned this task`
-      : authorization.to === "offline" ? `Authorization request for Human (${authorization.brain}, the brain that assigned this task, is offline)`
-        : "Authorization request for Human";
-  const rule = authorization && authorization.to !== "human" && authorization.rule !== undefined
-    ? [`Under the custom rule set to Brain approves: ${quoted(authorization.rule)}`] : [];
+    : authorization.to === "human" ? `Authorization request for Human${authorization.noBrain ? " (no other brain of this project is online)" : ""}`
+      : authorization.to === "brain" ? `Authorization request for ${authorization.brain}, ${who}`
+        : `Authorization request for Human (${authorization.brain}, ${who}, is offline)`;
+  const rule = authorization?.rule !== undefined ? [`Under the custom rule set to Brain approves: ${quoted(authorization.rule)}`] : [];
   return [head, ...rule, ...questions.flatMap((question, index) => [
     `${index + 1}. [${question.header}] ${question.question} (${question.multiSelect ? "choose any" : "choose one"})`,
     ...question.options.map(option => `   - ${option.label}: ${option.description}`),
