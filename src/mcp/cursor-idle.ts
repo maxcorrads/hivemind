@@ -4,6 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { terminalSessionName } from "../shared/terminal-session.ts";
+import { removeOnExit, type SocketFile } from "./idle-sockets.ts";
 
 /**
  * Zero-token idle listening for Cursor (docs/agent-connection.md, "Cursor"). Cursor's CLI ends every MCP tool call after
@@ -136,18 +137,21 @@ export function startCursorIdleServer(socketPath: string, wait: CursorIdleWait):
 
 /**
  * A Unix socket server at `socketPath`, in this user's private directory, for a hook of the agent's own session to
- * reach this MCP process (Cursor's stop hook here, Claude Code's prompt hook in ./prompt-hook.ts). A stale file at the
- * path is replaced. The socket is 0600, and the listener does not keep the process alive.
+ * reach this MCP process (Cursor's stop hook here, Claude Code's prompt hook in ./prompt-hook.ts, the session's hooks in
+ * ./session-hooks.ts). A stale file at the path is replaced. The socket is 0600, the listener does not keep the process
+ * alive, and the file goes when the process ends, also by a signal (./idle-sockets.ts). `orphaned()`: the path is gone
+ * (a process that replaced this one has exited), so the caller may bind it again.
  */
 export function listenPrivately(socketPath: string, onConnection: (connection: net.Socket) => void):
-  { close(): void; listening: Promise<void> } {
+  { close(): void; listening: Promise<void>; orphaned(): boolean } {
   privateDirectory(path.dirname(socketPath));
   rmSync(socketPath, { force: true });
   // A replacement process for the same session removes this socket file and binds its own at the same path. Closing a
   // listener unlinks its path whatever file is there now (libuv does), so this server closes its listener only while
   // the path still holds the socket it created; otherwise the listener, unreachable and unref'd, ends with the process.
-  let own: { dev: number; ino: number } | undefined;
+  let own: SocketFile | undefined;
   let closed = false;
+  let forget: (() => void) | undefined;
   const stillOwn = () => {
     try {
       const file = lstatSync(socketPath);
@@ -162,13 +166,18 @@ export function listenPrivately(socketPath: string, onConnection: (connection: n
     try { chmodSync(socketPath, 0o600); } catch { /* the directory is private anyway */ }
     try { const { dev, ino } = lstatSync(socketPath); own = { dev, ino }; } catch { /* already replaced */ }
     listened();
-    if (closed && stillOwn()) server.close();
+    if (closed) { if (stillOwn()) server.close(); } else if (own) forget = removeOnExit(socketPath, own);
   });
   server.unref();
   return {
     listening,
+    orphaned() {
+      if (closed || own === undefined) return false;
+      try { lstatSync(socketPath); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+    },
     close() {
       closed = true;
+      forget?.();
       if (stillOwn()) server.close();
     },
   };

@@ -12,8 +12,9 @@ import { imagePreview } from "../server/files.ts";
 import { guessMime } from "../shared/mime.ts";
 import { isTransientWaitError, waitHasMail, waitUntilMail } from "./wait-loop.ts";
 import { createWaitView } from "./wait-view.ts";
-import { CURSOR_CLIENT_NAME, CURSOR_HOOK_NEXT, CURSOR_IDLE_NEXT, cursorIdleSession, cursorIdleSocketPath, cursorStopHookConfigured,
-  startCursorIdleServer } from "./cursor-idle.ts";
+import { CURSOR_CLIENT_NAME, CURSOR_HOOK_NEXT, CURSOR_IDLE_NEXT, cursorIdleDirectory, cursorIdleSession, cursorIdleSocketPath,
+  cursorStopHookConfigured, startCursorIdleServer } from "./cursor-idle.ts";
+import { removeStaleSockets } from "./idle-sockets.ts";
 import { promptSocketPath, startPromptListener } from "./prompt-hook.ts";
 import { taskEventSchema } from '../shared/tasks.ts';
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from '../shared/worker-orchestration.ts';
@@ -514,6 +515,9 @@ export async function startMcp() {
   // Disabled before connect: tools/list is stable for the life of this MCP process.
   // The HTTP server continues to enforce the real agent's permissions.
   if (toolRole === "worker") for (const tool of brainTools) tool.disable();
+  // Socket files that MCP processes killed outright left in this user's idle directory (#537) go once, in the
+  // background, when one starts in a Hivemind session: only those nobody listens on any more (./idle-sockets.ts).
+  if (idleSession) removeStaleSockets(cursorIdleDirectory()).catch(() => undefined);
   if (sessionToken) { ensureHeartbeat(); startPromptReports(); }
   // Without a client nobody reads this agent's mail, so the process exits rather than keep it online (#439). Closing
   // the server aborts every tool call in flight: a pending wait ends on the server now, so the agent stops looking

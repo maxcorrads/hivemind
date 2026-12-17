@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, readFileSync, rmSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { CODEX_NOTIFY_COMMAND } from "../shared/launch-prompt.ts";
 import { terminalSessionName } from "../shared/terminal-session.ts";
-import { cursorIdleDirectory, privateDirectory } from "./cursor-idle.ts";
+import { cursorIdleDirectory, listenPrivately } from "./cursor-idle.ts";
 
 /**
  * Keeping agents listening (docs/agent-connection.md#keeping-agents-listening). An agent that ends its turn without
@@ -127,26 +127,14 @@ function parseRequest(line: string): SessionHookRequest | null {
 }
 
 /**
- * Serves the session's hooks on `socketPath` until closed: one JSON line in, one out. As Cursor's idle socket: the file
- * is 0600 in a private folder, a replacement process for the session binds the path afresh, and closing removes only a
- * socket this server still holds. `orphaned()`: the path is gone (a process that replaced this one has exited), so the
- * caller may bind it again.
+ * Serves the session's hooks on `socketPath` until closed: one JSON line in, one out. As Cursor's idle socket
+ * (`listenPrivately`): the file is 0600 in a private folder, a replacement process for the session binds the path
+ * afresh, closing removes only a socket this server still holds, and the file goes when the process ends. `orphaned()`:
+ * the path is gone (a process that replaced this one has exited), so the caller may bind it again.
  */
 export function startSessionHookServer(socketPath: string, handlers: SessionHookHandlers):
   { close(): void; listening: Promise<void>; orphaned(): boolean } {
-  privateDirectory(path.dirname(socketPath));
-  rmSync(socketPath, { force: true });
-  let own: { dev: number; ino: number } | undefined;
-  let closed = false;
-  const stillOwn = () => {
-    try {
-      const file = lstatSync(socketPath);
-      return own !== undefined && file.dev === own.dev && file.ino === own.ino;
-    } catch { return false; }
-  };
-  let listened!: () => void;
-  const listening = new Promise<void>(resolve => { listened = resolve; });
-  const server = net.createServer(connection => {
+  return listenPrivately(socketPath, connection => {
     let buffer = "";
     let answered = false;
     connection.setEncoding("utf8");
@@ -169,25 +157,6 @@ export function startSessionHookServer(socketPath: string, handlers: SessionHook
       }
     });
   });
-  server.on("error", () => undefined);
-  server.listen(socketPath, () => {
-    try { chmodSync(socketPath, 0o600); } catch { /* the directory is private anyway */ }
-    try { const { dev, ino } = lstatSync(socketPath); own = { dev, ino }; } catch { /* already replaced */ }
-    listened();
-    if (closed && stillOwn()) server.close();
-  });
-  server.unref();
-  return {
-    listening,
-    orphaned() {
-      if (closed || own === undefined) return false;
-      try { lstatSync(socketPath); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
-    },
-    close() {
-      closed = true;
-      if (stillOwn()) server.close();
-    },
-  };
 }
 
 /**

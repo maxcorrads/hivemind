@@ -245,6 +245,15 @@ only ask it; the session key never leaves it, and it alone tells the server. Out
 `join`, or when the MCP process does not answer within 10 seconds, the hooks do nothing and the turn ends as it would
 without Hivemind. Cursor keeps [its own stop hook](#cursor).
 
+The MCP process removes its sockets in that folder (this one, Cursor's idle socket and
+[the prompt hook's](#claude-codes-prompt-hook)) when it ends: when its client closes it, when it exits, and when
+SIGHUP, SIGINT or SIGTERM ends it (the processes of a tmux session that is killed get SIGHUP; the process is still
+killed by that signal afterwards). A socket that a newer MCP process of the same session bound at the path stays.
+Only a process killed outright (SIGKILL, a crash) cannot remove its own, so every MCP process that starts in a
+Hivemind session removes, in the background, the folder's sockets whose process is gone: Hivemind's socket files
+there that are at least a minute old and refuse a connection. A socket whose process still runs takes the connection,
+even while that process is busy, and stays.
+
 ### Claude Code: the Stop hook
 
 Before Claude starts, the session's shell runs this Hivemind's CLI (the remote runtime's on a host):
