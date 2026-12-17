@@ -8,6 +8,7 @@ import type { Message, WaitMailItem } from "../shared/types.ts";
 import { Hive } from "./hive.ts";
 import { createApp } from "./app.ts";
 import { InboxReader } from "./inbox-reader.ts";
+import { MAX_CHANGED_TASKS, TemplateStatistics } from "./services/template-stats.ts";
 import { addChannelMember, insertRows, markInboxRead, seedMessages } from "./test-fixtures.ts";
 
 function setup(t: TestContext) {
@@ -270,29 +271,135 @@ test("the UI snapshot estimates each agent's inbox once", async (t) => {
   assert.deepEqual(Object.keys(snapshot.queued).sort(), Object.keys(snapshot.inbox).sort());
 });
 
-test("template statistics read a template's workers, their tasks and the tasks' events through indexes, in a fixed number of statements", (t) => {
-  const { hive, human } = setup(t);
+/** A project with a worker template, and a task given to a worker of it per objective. */
+function statsProject(t: TestContext, hive: Hive, slug: string, objectives: string[]) {
+  const human = hive.identity.getAgent("human");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-stats-worktree-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const project = hive.projects.createProject(human, { name: "Stats", slug: "stats", worktree: dir });
+  const project = hive.projects.createProject(human, { name: slug, slug, worktree: dir });
   const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
   const template = hive.workerTemplates.create(human, project.id, { slug: "codex", spec: { label: "Codex", description: "Tasks",
     software: "codex", model: "", effort: "", extraFlags: "", seniority: "mid", focus: "",
     maxConcurrent: 8, enabled: true } });
-  for (const objective of ["One", "Two", "Three"]) hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(),
-    template: template.slug, contract: { objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } });
-  const observed = record(t, hive);
-  const view = hive.templateStats.forProject(human, project.id, "all");
+  const tasks = objectives.map(objective => hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(),
+    template: template.slug, contract: { objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } }).task);
+  return { project, tasks };
+}
+/** One request for a project's statistics, with the statements it ran: never a write. */
+function readStats(t: TestContext, hive: Hive, projectId: string, window = "all", stats = hive.templateStats) {
+  const human = hive.identity.getAgent("human"), observed = record(t, hive);
+  const view = stats.forProject(human, projectId, window);
   const calls = [...observed.calls]; observed.restore();
-  assert.equal(view.templates[0]!.tasks, 3);
   assert.ok(calls.every(call => call.method !== "run"), "statistics never write");
-  assert.equal(calls.length, 3, "the templates, the tasks given to their workers and the tasks' events");
-  const assignments = calls.find(call => /FROM agents a/.test(call.sql))!;
-  const events = calls.find(call => /FROM task_events e/.test(call.sql))!;
+  return { stats: view.templates[0]!, calls,
+    /** Which tasks it read: all of them, those of some ids, or none. */
+    read: calls.some(call => /FROM agents a/.test(call.sql)) ? "all"
+      : calls.find(call => /FROM task_events e\s+CROSS JOIN agents a/.test(call.sql))?.args[1] ?? "none" };
+}
+const cancel = (hive: Hive, taskId: string) => hive.tasks.control(hive.identity.getAgent("human"), taskId, {
+  requestId: crypto.randomUUID(), expectedRevision: hive.tasks.get(hive.identity.getAgent("human"), taskId).revision,
+  action: { type: "cancel", reason: "Not needed" } });
+
+test("template statistics read a template's workers, their tasks and the tasks' events through indexes, then only the tasks that changed", (t) => {
+  const { hive } = setup(t);
+  const { project, tasks } = statsProject(t, hive, "stats", ["One", "Two", "Three"]);
+  const read = (window: string) => readStats(t, hive, project.id, window);
+
+  const first = read("all");
+  assert.equal(first.stats.tasks, 3);
+  assert.equal(first.calls.length, 4, "the templates, the data version, the tasks given to their workers and the tasks' events");
+  const assignments = first.calls.find(call => /FROM agents a/.test(call.sql))!;
+  const events = first.calls.find(call => /FROM task_events e LEFT JOIN messages m/.test(call.sql))!;
   assert.match(plan(hive, assignments), /SEARCH a USING INDEX idx_agents_template \(template_id=\?\)/);
   assert.match(plan(hive, assignments), /SEARCH e USING INDEX idx_task_events_assignee \(<expr>=\?\)/);
   assert.match(plan(hive, assignments), /SEARCH c USING INDEX idx_launch_task_worker \(task_id=\? AND agent_id=\?\)/);
   assert.doesNotMatch(plan(hive, assignments), /SCAN (?:a|e|m|t|c)\b/);
   assert.match(plan(hive, events), /SEARCH e USING INDEX task_event_task \(task_id=\?\)/);
   assert.doesNotMatch(plan(hive, events), /SCAN (?:e|m|r)\b/);
+
+  // Nothing changed: another window reads no task history.
+  const again = read("30d");
+  assert.deepEqual(again.calls.map(call => /FROM worker_templates|PRAGMA data_version/.exec(call.sql)?.[0]),
+    ["FROM worker_templates", "PRAGMA data_version"], "the templates and the data version only");
+  assert.equal(again.stats.tasks, 3);
+
+  // One task changed: only that task is read again, from its own events.
+  cancel(hive, tasks[0]!.id);
+  const changed = read("all");
+  assert.deepEqual([changed.stats.tasks, changed.stats.open, changed.stats.closed], [3, 2, 1]);
+  assert.equal(changed.calls.length, 4, "the templates, the data version, the changed task's assignments and its events");
+  const taskAssignments = changed.calls.find(call => /FROM task_events e\s+CROSS JOIN agents a/.test(call.sql))!;
+  const taskEvents = changed.calls.find(call => /FROM task_events e LEFT JOIN messages m/.test(call.sql))!;
+  assert.deepEqual([taskAssignments.args[1], taskEvents.args[0]], [JSON.stringify([tasks[0]!.id]), JSON.stringify([tasks[0]!.id])]);
+  assert.match(plan(hive, taskAssignments), /SEARCH e USING INDEX task_event_task \(task_id=\?\)/);
+  assert.match(plan(hive, taskAssignments), /SEARCH a USING INDEX sqlite_autoindex_agents_1 \(id=\?\)/);
+  assert.match(plan(hive, taskAssignments), /SEARCH c USING INDEX idx_launch_task_worker \(task_id=\? AND agent_id=\?\)/);
+  assert.doesNotMatch(plan(hive, taskAssignments), /SCAN (?:a|e|m|t|c)\b/);
+});
+
+test("a task's change marks it in its own project only, found by its id once anything is kept", (t) => {
+  const { hive } = setup(t);
+  const alpha = statsProject(t, hive, "alpha", ["One", "Two", "Three"]), beta = statsProject(t, hive, "beta", ["Four"]);
+  const projectOf = (call: Call) => /FROM task_records t JOIN channels c/.test(call.sql);
+  // Nothing kept: a change looks nothing up.
+  let observed = record(t, hive);
+  cancel(hive, alpha.tasks[2]!.id);
+  assert.ok(!observed.calls.some(projectOf), "nothing kept, nothing looked up");
+  observed.restore();
+  assert.equal(readStats(t, hive, alpha.project.id).read, "all");
+  assert.equal(readStats(t, hive, beta.project.id).read, "all");
+
+  observed = record(t, hive);
+  cancel(hive, alpha.tasks[0]!.id);
+  const lookup = observed.calls.find(projectOf)!;
+  observed.restore();
+  assert.match(plan(hive, lookup), /SEARCH t USING INDEX sqlite_autoindex_task_records_1 \(id=\?\)/);
+  assert.doesNotMatch(plan(hive, lookup), /SCAN (?:t|c)\b/);
+  // The other project reads no task history; the changed one reads that task alone.
+  const other = readStats(t, hive, beta.project.id);
+  assert.deepEqual([other.read, other.calls.length], ["none", 2]);
+  assert.equal(readStats(t, hive, alpha.project.id).read, JSON.stringify([alpha.tasks[0]!.id]));
+
+  // So does a launch's dispatch, which records the template again: Server.app starts the worker of alpha's open task.
+  let command = hive.launcherQueue.next("http://127.0.0.1:7520");
+  while (command?.kind === "kill") {
+    hive.launcherQueue.result(command.id, { status: "killed" });
+    command = hive.launcherQueue.next("http://127.0.0.1:7520");
+  }
+  assert.ok(command?.kind === "launch");
+  assert.equal(hive.launcherQueue.get(command.requestId).taskId, alpha.tasks[1]!.id);
+  assert.equal(readStats(t, hive, beta.project.id).read, "none");
+  assert.equal(readStats(t, hive, alpha.project.id).read, JSON.stringify([alpha.tasks[1]!.id]));
+});
+
+test(`a project's kept statistics hold ${MAX_CHANGED_TASKS} changed tasks, and are read whole past them`, (t) => {
+  const { hive } = setup(t);
+  const { project } = statsProject(t, hive, "stats", ["One"]);
+  readStats(t, hive, project.id);
+  const change = (count: number) => {
+    for (let i = 0; i < count; i++) hive.templateStats.taskChanged(crypto.randomUUID(), project.id);
+  };
+  change(MAX_CHANGED_TASKS);
+  const at = readStats(t, hive, project.id);
+  assert.equal(JSON.parse(String(at.read)).length, MAX_CHANGED_TASKS, "the changed tasks alone");
+  assert.equal(at.stats.tasks, 1);
+  change(MAX_CHANGED_TASKS + 1);
+  const past = readStats(t, hive, project.id);
+  assert.deepEqual([past.read, past.stats.tasks], ["all", 1]);
+  assert.equal(readStats(t, hive, project.id).read, "none");
+});
+
+test("kept statistics stay within their task budget, dropping the project read least recently", (t) => {
+  const { hive } = setup(t);
+  const alpha = statsProject(t, hive, "alpha", ["One", "Two"]), beta = statsProject(t, hive, "beta", ["Three", "Four"]);
+  const large = statsProject(t, hive, "large", ["Five", "Six", "Seven", "Eight"]);
+  const stats = new TemplateStatistics(hive, { changed: MAX_CHANGED_TASKS, kept: 3 });
+  const read = (projectId: string) => readStats(t, hive, projectId, "all", stats).read;
+  assert.deepEqual([read(alpha.project.id), read(alpha.project.id)], ["all", "none"]);
+  // Both would keep four tasks: the one read least recently goes.
+  assert.deepEqual([read(beta.project.id), read(beta.project.id), read(alpha.project.id), read(alpha.project.id)],
+    ["all", "none", "all", "none"]);
+  // A project with more tasks than the budget is never kept, and drops nothing.
+  assert.deepEqual([read(large.project.id), read(large.project.id), read(alpha.project.id)], ["all", "all", "none"]);
+  assert.equal(readStats(t, hive, large.project.id, "all", stats).stats.tasks, 4);
 });

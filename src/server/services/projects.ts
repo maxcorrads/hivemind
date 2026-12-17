@@ -11,6 +11,8 @@ export type ProjectServiceDeps = Core & {
   readonly channels: { ensureBuiltinChannels(project: Project): void; addHumanToAllChannels(): void };
   /** Brains/workers of the project that are online or blocked in a wait. */
   readonly identity: { busyAgents(projectId: string): Agent[] };
+  /** Worker template statistics keep what they read of the project's tasks. */
+  readonly templateStats?: { forget(projectId: string): void };
 };
 
 function mapProject(row: ProjectRow): Project {
@@ -188,6 +190,7 @@ export class ProjectService {
       this.deps.launcherQueue.purgeProject(project.id);
       lifecycle.purgeProjectAgents(goneAgents.map((agent) => agent.id));
       this.deps.workerTemplates.purgeProject(project.id);
+      this.deps.templateStats?.forget(project.id);
       this.db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
       storage.afterCommit(() => this.deps.bus.emit("project", { deleted: project.slug }));
     });
