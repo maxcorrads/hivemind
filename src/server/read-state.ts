@@ -102,6 +102,8 @@ const recentScope = (actorId: string, channelIds: readonly string[], floor: numb
  */
 export type RecentWindow = { window: number; history: number };
 const RECENT: RecentWindow = { window: 20_000, history: 1_000 };
+/** The most receipts "Mark unread" takes out whose messages' states it reads (`ReadState.markUnreadFrom`). */
+const MARK_UNREAD_ROWS = 200;
 
 /**
  * A summary of the unread rows: every channel's unread count and, for each channel that has some, its unread For you
@@ -115,11 +117,26 @@ type State = number | null;
 type Change = { channel: string; seq: number; before: State; after: State };
 const isForYou = (state: State) => state !== null && state > 0;
 
-/** `walk` of later rows added to a summary of the earlier ones (the same channels): every later seq is newer. */
-function addSummary(earlier: Summary, later: Summary): Summary {
+/**
+ * A `walk` taken into the summary of an earlier one (the same channels): a channel of `again` was walked whole, so its
+ * walk replaces it; any other was walked past the earlier summary, so every seq of its walk is newer and is added in.
+ */
+function addSummary(earlier: Summary, later: Summary, again: ReadonlySet<string>): Summary {
   const unread = { ...earlier.unread }, forYou = new Map(earlier.forYou);
-  for (const [id, n] of Object.entries(later.unread)) unread[id] = (unread[id] ?? 0) + n;
+  for (const [id, n] of Object.entries(later.unread)) unread[id] = again.has(id) ? n : (unread[id] ?? 0) + n;
+  for (const id of again) forYou.delete(id);
   for (const [id, seqs] of later.forYou) forYou.set(id, (forYou.get(id) ?? []).concat(seqs));
+  return { unread, forYou };
+}
+
+/** The summary once every unread For you row of `channels` has its receipt: they leave For you and the unread counts. */
+function withoutForYou(summary: Summary, channels: ReadonlySet<string>): Summary {
+  const unread = { ...summary.unread }, forYou = new Map(summary.forYou);
+  for (const [id, seqs] of summary.forYou) {
+    if (!channels.has(id)) continue;
+    unread[id] = (unread[id] ?? 0) - seqs.length;
+    forYou.delete(id);
+  }
   return { unread, forYou };
 }
 
@@ -173,9 +190,12 @@ function newestPage(forYou: Summary["forYou"], limit: number) {
 /**
  * The last `unreadSummary`: its reader and channels, and the read revision and newest seq it saw. While the revision
  * stays, a later call adds in only the messages that arrived since; a change of the reader's receipts or mutes moves
- * it along to the revision it wrote (`ReadState.follow`).
+ * it along to the revision it wrote (`ReadState.follow`). A channel in `stale` ("Mark unread" made its rows unread
+ * again) is walked again whole by the next call instead of being worked out row by row.
  */
-type Kept = { key: string; actorId: string; channels: ReadonlySet<string>; revision: number; seq: number; summary: Summary };
+type Kept = { key: string; actorId: string; channels: ReadonlySet<string>; revision: number; seq: number; stale: ReadonlySet<string>;
+  summary: Summary };
+const NONE: ReadonlySet<string> = new Set();
 /**
  * One reader's read floors, by channel, as the walks found them: below its floor every message of a channel is the
  * reader's own or has the reader's receipt, so it is neither unread nor For you. Only a receipt that goes or a message
@@ -189,7 +209,8 @@ export class ReadState {
   private readonly instance = randomUUID();
   private kept: Kept | null = null;
   private floors: Floors | null = null;
-  constructor(private readonly db: DatabaseSync, private readonly recent: RecentWindow = RECENT) {}
+  constructor(private readonly db: DatabaseSync, private readonly recent: RecentWindow = RECENT,
+    private readonly markUnreadRows = MARK_UNREAD_ROWS) {}
 
   /** Writes read receipts atomically (IMMEDIATE when outermost). */
   atomic<T>(run: () => T): T {
@@ -346,23 +367,38 @@ export class ReadState {
    * The last summary is kept with the read revision and the newest seq it saw (`Kept`). While the revision stays an
    * older row keeps its state, so a later call walks only the messages that arrived since and adds them in. A change of
    * the reader's receipts (a read, "Mark all read", "Mark unread") or mutes moves the kept summary along with the
-   * revision instead (`follow`). Any other change (an archive, a settlement, a moved task thread, a DM joined) or other
-   * channels walk again, each channel from its read floor (`Floors`), which skips the history already read. Whatever
-   * changes an existing message's unread or For you state without a new message must move the read revision (see the
-   * `ui_read_*` triggers, `MessageService.moveTaskThread` and `ChannelService.addMember`); nothing else expires it.
+   * revision instead (`follow`); after "Mark unread" its channel walks again. Any other change (an archive, a
+   * settlement, a moved message, a DM joined) or other channels walk again, each channel from its read floor
+   * (`Floors`), which skips the history already read. Whatever changes an existing message's unread or For you state
+   * without a new message must move the read revision (see the `ui_read_*` triggers and `ChannelService.addMember`);
+   * nothing else expires it.
+   *
+   * The revisions and the walk read one snapshot, the caller's transaction or one opened here: a message committed
+   * between them would be walked, yet be newer than the seq kept, and the next call would add it in again.
    */
-  unreadSummary(actorId: string, channelIds: string[], limit = 30) {
+  unreadSummary(actorId: string, channelIds: string[], limit = 30): { unread: Record<string, number>; forYou: Record<string, number>;
+    ids: string[]; hasMore: boolean } {
+    const storage = Storage.for(this.db);
+    if (!storage.active) return this.snapshot(() => this.unreadSummary(actorId, channelIds, limit));
     const key = JSON.stringify([actorId, channelIds]);
-    const now = this.revisions(), kept = this.kept, storage = Storage.for(this.db);
-    let next: Kept;
-    if (kept && kept.key === key && kept.revision === now.revision && now.seq >= kept.seq) {
-      next = now.seq === kept.seq ? kept : { ...kept, seq: now.seq, summary: addSummary(kept.summary,
-        this.walk(actorId, new Map(channelIds.map((id) => [id, kept.seq + 1])), now.seq).summary) };
-    } else {
-      const floors = this.floors?.actorId === actorId && this.floors.revision === now.floors ? this.floors.seqs : new Map<string, number>();
-      const walked = this.walk(actorId, new Map(channelIds.map((id) => [id, floors.get(id) ?? 0])), now.seq);
-      next = { key, actorId, channels: new Set(channelIds), revision: now.revision, seq: now.seq, summary: walked.summary };
-      const seqs = new Map([...floors, ...walked.floors]);
+    const now = this.revisions(), last = this.kept;
+    const kept = last && last.key === key && last.revision === now.revision && now.seq >= last.seq ? last : null;
+    const floors = this.floors?.actorId === actorId && this.floors.revision === now.floors ? this.floors.seqs : new Map<string, number>();
+    // Each channel walks again from its floor, or only the stale ones of a kept summary while the others add what arrived.
+    const again = kept ? kept.stale : new Set(channelIds), starts = new Map<string, number>();
+    for (const id of channelIds) {
+      if (again.has(id)) starts.set(id, floors.get(id) ?? 0);
+      else if (kept && kept.seq < now.seq) starts.set(id, kept.seq + 1);
+    }
+    const walked = starts.size ? this.walk(actorId, starts, now.seq) : null;
+    const summary = walked ? addSummary(kept?.summary ?? { unread: {}, forYou: new Map() }, walked.summary, again)
+      : kept?.summary ?? { unread: {}, forYou: new Map() };
+    const next: Kept = kept && !walked ? kept
+      : { key, actorId, channels: kept?.channels ?? new Set(channelIds), revision: now.revision, seq: now.seq, stale: NONE, summary };
+    if (walked && again.size) {
+      // Only a channel walked from its floor (or start) finds its floor: the others were read from the kept seq on.
+      const seqs = new Map(floors);
+      for (const id of again) if (walked.floors.has(id)) seqs.set(id, walked.floors.get(id)!);
       storage.afterCommit(() => { this.floors = { actorId, revision: now.floors, seqs }; });
     }
     // Kept only once committed: inside a transaction that rolls back, the rows it saw never existed.
@@ -383,9 +419,10 @@ export class ReadState {
   }
 
   /**
-   * The summary of the unread rows of the channels, each read from its own seq on (`starts`), and each channel's read
-   * floor (see `Floors`) as this walk finds it: its oldest unreceipted message from its start, or past `top` (the newest
-   * seq) when it has none. A floor is the start a later walk may take, so the rows below it must be read already.
+   * The summary of the unread rows of the channels, each read from its own seq on (`starts`) up to `top` (the newest
+   * seq the caller saw), and each channel's read floor (see `Floors`) as this walk finds it: its oldest unreceipted
+   * message from its start, or past `top` when it has none. A floor is the start a later walk may take, so the rows
+   * below it must be read already.
    */
   private walk(actorId: string, starts: ReadonlyMap<string, number>, top: number): { summary: Summary; floors: Map<string, number> } {
     // One aggregate per channel reads its rows from its start through idx_messages_unread_cover, with no GROUP BY to
@@ -394,7 +431,7 @@ export class ReadState {
     const rows = this.all<{ id: string; walk: string | null }>(sql`SELECT c.id AS id,
         (SELECT MIN(m.seq) || ifnull(',' || group_concat(${this.state(actorId, counting(actorId))}), '')
           FROM messages m LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
-          WHERE m.channel_id = c.id AND m.seq >= f.value AND ${unreceipted(actorId)}) AS walk
+          WHERE m.channel_id = c.id AND m.seq >= f.value AND m.seq <= ${top} AND ${unreceipted(actorId)}) AS walk
       FROM json_each(${JSON.stringify(Object.fromEntries(starts))}) f JOIN channels c ON c.id = f.key
         LEFT JOIN channel_archives a ON a.channel_id = c.id`);
     const unread: Record<string, number> = Object.fromEntries([...starts.keys()].map((id) => [id, 0]));
@@ -423,18 +460,22 @@ export class ReadState {
 
   /**
    * Inside the transaction that just changed the reader's receipts or mutes, and nothing else, after the read revision
-   * was `from`: once it commits, the kept summary moves along to the revision now, each message of `changes` counted as
-   * its state after instead of before. A receipt changes no other message's state and a mute none at all, so the kept
+   * was `from`: once it commits, the kept summary moves along to the revision now, as `update` changes it (its summary,
+   * or the channels to walk again). A receipt changes no other message's state and a mute none at all, so the kept
    * summary stays what a walk would find, without the walk. Another reader's change moves only the revision.
    */
-  private follow(actorId: string, from: number, changes: readonly Change[]) {
+  private follow(actorId: string, from: number, update: (kept: Kept) => Partial<Pick<Kept, "summary" | "stale">> = () => ({})) {
     const to = this.revision();
     Storage.for(this.db).afterCommit(() => {
       const kept = this.kept;
       if (!kept || kept.revision !== from || to === from) return;
-      this.kept = { ...kept, revision: to,
-        summary: kept.actorId === actorId ? changeSummary(kept.summary, kept.channels, kept.seq, changes) : kept.summary };
+      this.kept = { ...kept, revision: to, ...(kept.actorId === actorId ? update(kept) : {}) };
     });
+  }
+
+  /** `follow` for a change of the reader's receipts that moved each message of `changes` from its state before to after. */
+  private followChanges(actorId: string, from: number, changes: readonly Change[]) {
+    this.follow(actorId, from, (kept) => ({ summary: changeSummary(kept.summary, kept.channels, kept.seq, changes) }));
   }
 
   counts(actorId: string, channelIds: string[]) {
@@ -462,16 +503,18 @@ export class ReadState {
     return Object.fromEntries(rows.map((r) => [r.id, Number(r.n)]));
   }
 
-  /** Marks every unread For you row read (the Unread tab's "Mark all read"). */
+  /**
+   * Marks every unread For you row read (the Unread tab's "Mark all read") in one statement, which reads none of them
+   * out however long the backlog: in the kept summary each channel it marked drops its For you rows, now read.
+   */
   markMentions(actorId: string, channelIds: string[], projectId?: string) {
     this.atomic(() => {
       const from = this.revision();
-      const rows = this.all<{ id: string; seq: number; channel_id: string }>(sql`SELECT id, seq, channel_id
-        FROM (${this.forYou(actorId, channelIds, { unreadOnly: true, projectId })})`);
-      this.db.prepare("INSERT OR IGNORE INTO message_reads (agent_id, message_id) SELECT ?, value FROM json_each(?)")
-        .run(actorId, JSON.stringify(rows.map((row) => row.id)));
-      // Each was unread For you, so its state was its seq; with its receipt it is read.
-      this.follow(actorId, from, rows.map((row) => ({ channel: row.channel_id, seq: row.seq, before: row.seq, after: null })));
+      const q = this.forYou(actorId, channelIds, { unreadOnly: true, projectId });
+      this.db.prepare(`INSERT OR IGNORE INTO message_reads (agent_id, message_id) SELECT ?, id FROM (${q.sql})`).run(actorId, ...q.params);
+      const marked = new Set(projectId === undefined ? channelIds : this.all<{ id: string }>(sql`SELECT id FROM channels
+        WHERE id IN (${channelSet(channelIds)}) AND project_id = ${projectId}`).map((row) => row.id));
+      this.follow(actorId, from, (kept) => ({ summary: withoutForYou(kept.summary, marked) }));
     });
   }
 
@@ -498,19 +541,32 @@ export class ReadState {
       const from = this.revision();
       if (muted) this.db.prepare("INSERT OR IGNORE INTO channel_mutes (agent_id, channel_id, muted_at) VALUES (?, ?, ?)").run(actorId, channelId, Date.now());
       else this.db.prepare("DELETE FROM channel_mutes WHERE agent_id = ? AND channel_id = ?").run(actorId, channelId);
-      this.follow(actorId, from, []);
+      this.follow(actorId, from);
     });
   }
 
-  /** "Mark unread from here": the reader's receipts of the channel's root messages from `fromSeq` on go. */
+  /**
+   * "Mark unread from here": the reader's receipts of the channel's root messages from `fromSeq` on go. When there are
+   * at most `markUnreadRows` of them, the kept summary takes in each one's message as its state says now (it was read).
+   * Past that none is read out: one statement deletes them all, and the next summary walks the channel again.
+   */
   markUnreadFrom(actorId: string, channelId: string, fromSeq: number) {
     this.atomic(() => {
       const from = this.revision();
-      const ids = (this.db.prepare(`DELETE FROM message_reads WHERE agent_id = ? AND message_id IN
-        (SELECT id FROM messages WHERE channel_id = ? AND thread_id IS NULL AND seq >= ?) RETURNING message_id`)
-        .all(actorId, channelId, fromSeq) as { message_id: string }[]).map((row) => row.message_id);
+      // The channel's roots first (CROSS JOIN), so the lookup stops one past the limit however long the backlog.
+      const ids = this.all<{ id: string }>(sql`SELECT m.id FROM messages m
+          CROSS JOIN message_reads r ON r.agent_id = ${actorId} AND r.message_id = m.id
+        WHERE m.channel_id = ${channelId} AND m.thread_id IS NULL AND m.seq >= ${fromSeq} LIMIT ${this.markUnreadRows + 1}`).map((row) => row.id);
+      if (ids.length > this.markUnreadRows) {
+        this.db.prepare(`DELETE FROM message_reads WHERE agent_id = ? AND message_id IN
+          (SELECT id FROM messages WHERE channel_id = ? AND thread_id IS NULL AND seq >= ?)`).run(actorId, channelId, fromSeq);
+        this.follow(actorId, from, (kept) => ({ stale: kept.channels.has(channelId) ? new Set([...kept.stale, channelId]) : kept.stale }));
+        return;
+      }
+      this.db.prepare("DELETE FROM message_reads WHERE agent_id = ? AND message_id IN (SELECT value FROM json_each(?))")
+        .run(actorId, JSON.stringify(ids));
       // A message with a receipt was read; without it, it is as its state says now.
-      this.follow(actorId, from, this.states(actorId, ids).map(({ channel, seq, state }) => ({ channel, seq, before: null, after: state })));
+      this.followChanges(actorId, from, this.states(actorId, ids).map(({ channel, seq, state }) => ({ channel, seq, before: null, after: state })));
     });
   }
 
@@ -531,7 +587,7 @@ export class ReadState {
       const insert = this.db.prepare("INSERT OR IGNORE INTO message_reads (agent_id, message_id) VALUES (?, ?)");
       for (const row of rows) insert.run(actorId, row.id);
       // With its receipt a message is read, whatever it was before.
-      this.follow(actorId, from, before.map(({ channel, seq, state }) => ({ channel, seq, before: state, after: null })));
+      this.followChanges(actorId, from, before.map(({ channel, seq, state }) => ({ channel, seq, before: state, after: null })));
     });
   }
 }

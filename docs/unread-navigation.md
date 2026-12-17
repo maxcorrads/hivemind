@@ -37,8 +37,12 @@ only the messages that arrived since and adds them in. Human's own read
 changes (a receipt, "Mark unread", "Mark all read", a mute) move the kept
 result along with the revision: the messages they read are taken out, those
 they made unread again are added in, and the next For you messages come up,
-with no walk. Any other change that moves the revision (an archive, a task
-that settles or reopens, a moved task thread, a DM Human joined) and a
+with no walk. "Mark all read" writes its receipts in one statement and empties
+For you of the channels it marked; "Mark unread" of more than 200 messages
+deletes their receipts in one statement and leaves its channel for the next
+read state to walk again, so neither reads a long backlog out one message at a
+time. Any other change that moves the revision (an archive, a task
+that settles or reopens, a moved message, a DM Human joined) and a
 different set of channels walk again, each channel from its read floor: its
 oldest message that is neither Human's own nor has Human's receipt, as the
 last walk found it, since nothing older can count. Only a receipt that goes or
@@ -179,9 +183,9 @@ for its cost and how to go back.
 ## Migration 76
 
 Migration 76 (`read_floors`, #538) adds `ui_read_revision.floor_revision` and
-two triggers that move it: when a read receipt is deleted and when a message
-moves to another channel. The server keeps each channel's read floor only
-while it stays. See [Storage](storage-and-backup.md#schema-migrations).
+moves it, with the read revision, when a read receipt is deleted and when a
+message moves to another channel, whoever moves it. The server keeps each
+channel's read floor only while it stays. See [Storage](storage-and-backup.md#schema-migrations).
 
 ## Jump to the latest unread message
 
@@ -269,4 +273,8 @@ and system messages; tab-switch tests cover repeated root and reply jumps from a
 DM's Terminal tab while preserving drafts. The kept read state is checked
 against a walk from scratch, the channel counts and the Unread tab's pages
 after every step of random sequences of messages, reads, "Mark unread", "Mark
-all read", mutes, archives and settled tasks (`src/server/read-state.test.ts`).
+all read", mutes, archives and settled tasks, and through sequences where
+"Mark unread" walks its channel again past a lower row limit
+(`src/server/read-state.test.ts`). "Mark all read" and "Mark unread" of a
+2,000-message backlog are checked to read only a bounded number of rows out of
+SQLite.

@@ -789,13 +789,7 @@
   "type": "trigger",
   "name": "ui_read_floor_message_move",
   "tbl": "messages",
-  "sql": "CREATE TRIGGER ui_read_floor_message_move AFTER UPDATE OF channel_id ON messages WHEN OLD.channel_id IS NOT NEW.channel_id BEGIN UPDATE ui_read_revision SET floor_revision = floor_revision + 1 WHERE singleton = 1; END"
- },
- {
-  "type": "trigger",
-  "name": "ui_read_floor_receipt_delete",
-  "tbl": "message_reads",
-  "sql": "CREATE TRIGGER ui_read_floor_receipt_delete AFTER DELETE ON message_reads BEGIN UPDATE ui_read_revision SET floor_revision = floor_revision + 1 WHERE singleton = 1; END"
+  "sql": "CREATE TRIGGER ui_read_floor_message_move AFTER UPDATE OF channel_id ON messages WHEN OLD.channel_id IS NOT NEW.channel_id BEGIN UPDATE ui_read_revision SET revision = revision + 1, floor_revision = floor_revision + 1 WHERE singleton = 1; END"
  },
  {
   "type": "trigger",
@@ -807,7 +801,7 @@
   "type": "trigger",
   "name": "ui_read_message_reads_delete",
   "tbl": "message_reads",
-  "sql": "CREATE TRIGGER ui_read_message_reads_delete AFTER DELETE ON message_reads BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
+  "sql": "CREATE TRIGGER ui_read_message_reads_delete AFTER DELETE ON message_reads BEGIN UPDATE ui_read_revision SET revision = revision + 1, floor_revision = floor_revision + 1 WHERE singleton = 1; END"
  },
  {
   "type": "trigger",

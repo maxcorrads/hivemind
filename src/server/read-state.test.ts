@@ -11,8 +11,8 @@ import { Hive } from "./hive.ts";
 import { ReadState } from "./read-state.ts";
 import { createApp } from "./app.ts";
 import { startServer } from "./serve.ts";
-import { countRows, deleteRows, failWrites, listRows, markLegacyStorage, queryPlan, recordStatements, seedMessageBacklog, storedSnapshot,
-  updateRows } from "./test-fixtures.ts";
+import { countRows, deleteRows, failWrites, listRows, markLegacyStorage, queryPlan, recordStatements, seedMessageBacklog, seedMessages,
+  storedSnapshot, updateRows } from "./test-fixtures.ts";
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-read-state-"));
@@ -24,7 +24,7 @@ function fixture(t: TestContext) {
   const brain = hive.identity.join({ role: "brain", project: first.slug }).agent;
   const room = hive.channels.getChannel("general", first.id);
   return {
-    get hive() { return hive; }, human, first, brain, room,
+    get hive() { return hive; }, dbPath, human, first, brain, room,
     post: (body = "@Human question", threadId: string | null = null, actor: Agent = brain, channel = room.id) =>
       hive.messages.postMessage(actor, { channel, body, threadId }),
     reopen: () => { hive.db.close(); hive = new Hive(dbPath); },
@@ -69,6 +69,25 @@ function recordWalks(t: TestContext, hive: Hive) {
     return statement;
   });
   return { take: () => { const taken = walks; walks = []; return taken; } };
+}
+
+/**
+ * Counts the rows the statements prepared on the hive's connection hand out (`all`, `get`, `iterate`) while `run` runs:
+ * what reaches JavaScript, however much a statement reads or writes inside SQLite.
+ */
+function rowsReadOut(t: TestContext, hive: Hive, run: () => void): number {
+  const prepare = hive.db.prepare.bind(hive.db);
+  let rows = 0;
+  const spy = t.mock.method(hive.db, "prepare", (text: string) => {
+    const statement = prepare(text);
+    const all = statement.all.bind(statement), get = statement.get.bind(statement), iterate = statement.iterate.bind(statement);
+    Object.defineProperty(statement, "all", { value: (...args: SQLInputValue[]) => { const out = all(...args); rows += out.length; return out; } });
+    Object.defineProperty(statement, "get", { value: (...args: SQLInputValue[]) => { const out = get(...args); rows += out ? 1 : 0; return out; } });
+    Object.defineProperty(statement, "iterate", { value: function* (...args: SQLInputValue[]) { for (const out of iterate(...args)) { rows++; yield out; } } });
+    return statement;
+  });
+  try { run(); } finally { spy.mock.restore(); }
+  return rows;
 }
 
 /**
@@ -755,8 +774,9 @@ test("the read snapshot walks each channel's unread rows by index and lists chan
   assert.equal(walks.length, 1, "one walk counts every channel and finds the newest For you rows");
   const plan = (call: { sql: string; args: SQLInputValue[] }) => queryPlan(f.hive, call.sql, call.args);
   const walk = plan(walks[0]!);
-  // Each channel from its own start (its read floor, #538), in one aggregate per channel: nothing to sort.
-  assert.match(walk, /SEARCH m USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)/);
+  // Each channel from its own start (its read floor, #538) up to the newest seq it saw, in one aggregate per channel:
+  // nothing to sort.
+  assert.match(walk, /SEARCH m USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\? AND seq<\?\)/);
   assert.doesNotMatch(walk, /SCAN m\b/);
   assert.doesNotMatch(walk, /USE TEMP B-TREE/);
   const newest = calls.find((call) => /SELECT id FROM messages WHERE seq IN/.test(call.sql));
@@ -983,7 +1003,7 @@ test("a read, Mark all read, Mark unread and a mute move the kept summary along 
   assert.equal(f.hive.reads.readSnapshot(human).forYou?.[f.room.id], 1);
 });
 
-test("a receipt, Mark unread and Mark all read read only their own messages' state, by id (#538)", (t) => {
+test("a receipt and Mark unread read only their own messages' state, by id, and Mark all read none (#538)", (t) => {
   const f = fixture(t);
   const messages = Array.from({ length: 30 }, (_, n) => f.post(`@Human ${n}`));
   f.hive.reads.readSnapshot(f.human);
@@ -999,6 +1019,13 @@ test("a receipt, Mark unread and Mark all read read only their own messages' sta
     assert.match(plan, /SEARCH m USING INDEX sqlite_autoindex_messages_1 \(id=\?\)/);
     assert.doesNotMatch(plan, /SCAN m\b/);
   }
+  // Mark unread finds the receipts it takes out from the channel's messages on, by index, and stops past its limit.
+  const lookup = statements.filter((sql) => /CROSS JOIN message_reads/.test(sql));
+  assert.equal(lookup.length, 1);
+  const plan = queryPlan(f.hive, lookup[0]!);
+  assert.match(plan, /^SEARCH m USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)$/m);
+  assert.match(plan, /SEARCH r USING COVERING INDEX sqlite_autoindex_message_reads_1 \(agent_id=\? AND message_id=\?\)/);
+  assert.match(lookup[0]!, /\bLIMIT \?/);
   assert.equal(statements.filter((sql) => /\) AS walk\b/.test(sql)).length, 0, "none of them walks");
 });
 
@@ -1086,6 +1113,100 @@ test("each walk after the first starts every channel at its read floor, until a 
   assert.ok(Object.values(walks.take()[0]!).every((start) => start === 0));
 });
 
+test("Mark all read and Mark unread of a long backlog read none of it out, and the kept summary stays a full walk (#538)", (t) => {
+  const f = fixture(t);
+  const human = f.human;
+  const dm = f.hive.channels.openDm(human, f.brain.name);
+  // Direct messages, every one For you: far more than Mark unread reads the states of. Mentions in the room besides.
+  const backlog = 2_000;
+  seedMessageBacklog(f.hive, { channelId: dm.id, authorId: f.brain.id, count: backlog, idPrefix: "backlog-" });
+  const mentions = Array.from({ length: 5 }, (_, n) => f.post(`@Human ${n}`));
+  const seqOf = (id: string) => Number(listRows(f.hive, "messages", { where: { id } })[0]!.seq);
+  const walks = recordWalks(t, f.hive);
+  const check = (label: string) => {
+    const snapshot = f.hive.reads.readSnapshot(human);
+    const taken = walks.take();
+    assertFullWalk(f.hive, human, label, snapshot);
+    walks.take();
+    return { snapshot, walks: taken };
+  };
+  assert.equal(check("first").snapshot.forYou?.[dm.id], backlog);
+  // Mark all read writes every receipt in one statement, and the kept summary drops the channels' For you rows.
+  const allRead = rowsReadOut(t, f.hive, () => f.hive.reads.markMentionsSeen(human));
+  assert.ok(allRead < 50, `Mark all read read out ${allRead} rows`);
+  assert.equal(countRows(f.hive, "message_reads", { agent_id: human.id }), backlog + mentions.length);
+  assert.deepEqual(check("all read").walks, [], "Mark all read needs no walk");
+  // Mark unread of more than 200 messages deletes their receipts in one statement: only its channel walks again, from
+  // its start, since the receipts that went dropped the floors.
+  for (const [label, from] of [["from the start", "backlog-1"], ["from the middle", "backlog-1500"]] as const) {
+    const unread = rowsReadOut(t, f.hive, () => f.hive.reads.markUnreadFrom(human, dm.id, seqOf(from)));
+    assert.ok(unread < 250, `Mark unread ${label} read out ${unread} rows`);
+    const marked = check(`marked unread ${label}`);
+    assert.deepEqual(marked.walks, [{ [dm.id]: 0 }], `Mark unread ${label}: its channel walks again`);
+    const fromThere = listRows(f.hive, "messages", { where: { channel_id: dm.id } }).filter((row) => Number(row.seq) >= seqOf(from));
+    assert.equal(marked.snapshot.forYou?.[dm.id], fromThere.length);
+    assert.equal(marked.snapshot.forYou?.[f.room.id], undefined);
+    // From then on the kept summary adds only what arrives.
+    f.post("@Human later", null, f.brain, dm.id);
+    assert.equal(walkedHow(check(`after Mark unread ${label}`).walks, marked.snapshot.readSeq), "added");
+    f.hive.reads.markMentionsSeen(human);
+    assert.deepEqual(check(`all read again ${label}`).walks, []);
+  }
+});
+
+test("a message another writer moves to another channel moves the read revision: the kept summary walks again (#538)", (t) => {
+  const f = fixture(t);
+  const side = f.hive.channels.createChannel(f.brain, { name: "side-room", type: "public" });
+  const mention = f.post("@Human moved later");
+  const kept = assertFullWalk(f.hive, f.human, "kept");
+  assert.equal(kept.forYou?.[f.room.id], 1);
+  // Not MessageService.moveTaskThread: a plain UPDATE, as another connection or a later writer would make it.
+  updateRows(f.hive, "messages", { channel_id: side.id }, { id: mention.id });
+  const moved = assertFullWalk(f.hive, f.human, "moved");
+  assert.ok(moved.readRevision > kept.readRevision, "the move moves the read revision");
+  assert.equal(moved.forYou?.[f.room.id], undefined);
+  assert.equal(moved.forYou?.[side.id], 1);
+  // Read where it is now, it leaves both channels.
+  f.hive.reads.markMessagesRead(f.human, side.id, [mention.seq]);
+  const read = assertFullWalk(f.hive, f.human, "read in its new channel");
+  assert.equal(read.forYou?.[side.id], undefined);
+  assert.equal(read.unread[side.id], moved.unread[side.id]! - 1);
+  assert.equal(read.unread[f.room.id], moved.unread[f.room.id]);
+});
+
+test("an unread summary outside a transaction reads one snapshot: a message another connection commits during it is added once (#538)", (t) => {
+  const f = fixture(t);
+  const other = new DatabaseSync(f.dbPath);
+  t.after(() => other.close());
+  const ids = [f.room.id];
+  const state = new ReadState(f.hive.db);
+  f.post("@Human 1");
+  assert.equal(state.unreadSummary(f.human.id, ids).forYou[f.room.id], 1);
+  f.post("@Human 2");
+  // The other connection commits a third message once the summary read the newest seq, just before its walk.
+  const prepare = f.hive.db.prepare.bind(f.hive.db);
+  let interleaved = false;
+  const spy = t.mock.method(f.hive.db, "prepare", (text: string) => {
+    const statement = prepare(text);
+    if (!/\) AS walk\b/.test(text)) return statement;
+    const all = statement.all.bind(statement);
+    Object.defineProperty(statement, "all", { value: (...args: SQLInputValue[]) => {
+      if (!interleaved) seedMessages(other, [{ channelId: f.room.id, authorId: f.brain.id, body: "@Human 3", mentions: [f.human.id] }]);
+      interleaved = true;
+      return all(...args);
+    } });
+    return statement;
+  });
+  assert.equal(state.unreadSummary(f.human.id, ids).forYou[f.room.id], 2, "the walk reads the snapshot its newest seq came from");
+  spy.mock.restore();
+  assert.ok(interleaved, "the other connection committed during the walk");
+  const later = state.unreadSummary(f.human.id, ids);
+  assert.equal(later.forYou[f.room.id], 3, "the next summary adds the third message once");
+  assert.deepEqual(later, new ReadState(f.hive.db).unreadSummary(f.human.id, ids));
+  f.hive.reads.markMentionsSeen(f.human);
+  assert.deepEqual(state.unreadSummary(f.human.id, ids).forYou, {}, "Mark all read leaves no phantom");
+});
+
 /** A small deterministic random source (mulberry32), so a failing sequence can be replayed from its seed. */
 function random(seed: number) {
   return () => {
@@ -1167,6 +1288,55 @@ for (const seed of [538, 1, 2]) test(`differential: through random messages and 
   for (const label of ["read roots", "read a thread", "mark unread", "mark all read", "mute", "archive", "settle a task"]) {
     assert.ok(done.includes(label), `the sequence includes ${label}`);
   }
+});
+
+for (const limit of [0, 2]) test(`differential: Mark unread past its row limit walks its channel again, and the kept summary stays a full walk (#538, limit ${limit})`, (t) => {
+  const f = fixture(t);
+  const human = f.human;
+  const next = random(538 + limit);
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!;
+  const other = f.hive.projects.createProject(human, { name: "Other", slug: "other" });
+  const otherBrain = f.hive.identity.join({ role: "brain", project: other.slug }).agent;
+  const channels = [f.room, f.hive.channels.createChannel(f.brain, { name: "side-room", type: "public" }),
+    f.hive.channels.openDm(human, f.brain.name), f.hive.channels.getChannel("general", other.id)];
+  const ids = channels.map((channel) => channel.id);
+  // This ReadState reads the states of at most `limit` messages Mark unread made unread again; past that it walks.
+  const state = new ReadState(f.hive.db, undefined, limit);
+  const roots = (channelId: string) => listRows(f.hive, "messages", { where: { channel_id: channelId, thread_id: null } });
+  const receipts = () => countRows(f.hive, "message_reads", { agent_id: human.id });
+  let walkedAgain = 0;
+  const steps: Array<[number, string, () => void]> = [
+    [6, "post", () => {
+      const channel = pick(channels), author = channel === channels[3] ? pick([otherBrain, human]) : pick([f.brain, f.brain, human]);
+      const thread = next() < 0.3 ? pick(roots(channel.id)) : undefined;
+      f.hive.messages.postMessage(author, { channel: channel.id, body: pick(["@Human look", "chatter"]), threadId: thread ? String(thread.id) : null,
+        eventType: thread && next() < 0.5 ? "question" : undefined });
+    }],
+    [4, "read roots", () => {
+      const channel = pick(channels), rows = roots(channel.id);
+      if (rows.length) state.markMessages(human.id, channel.id, Array.from({ length: 1 + Math.floor(next() * 6) }, () => Number(pick(rows).seq)), null);
+    }],
+    [2, "mark unread", () => {
+      const channel = pick(channels), rows = roots(channel.id);
+      if (!rows.length) return;
+      const before = receipts();
+      state.markUnreadFrom(human.id, channel.id, Number(pick(rows).seq));
+      if (before - receipts() > limit) walkedAgain++;
+    }],
+    [1, "mark all read", () => state.markMentions(human.id, ids, next() < 0.5 ? pick([f.first.id, other.id]) : undefined)],
+  ];
+  for (let n = 0; n < 12; n++) f.post(`@Human ${n}`, null, n % 2 ? f.brain : otherBrain, channels[n % 2 ? n % 3 : 3]!.id);
+  const weights = steps.reduce((sum, [weight]) => sum + weight, 0);
+  const done: string[] = [];
+  for (let step = 0; step < 150; step++) {
+    let at = next() * weights;
+    const [, label, run] = steps.find(([weight]) => (at -= weight) < 0)!;
+    run();
+    done.push(label);
+    assert.deepEqual(state.unreadSummary(human.id, ids), new ReadState(f.hive.db).unreadSummary(human.id, ids),
+      `step ${step}: ${done.slice(-4).join(", ")}`);
+  }
+  assert.ok(walkedAgain >= 3, `Mark unread walked its channel again ${walkedAgain} times`);
 });
 
 test("Human joining a DM between agents by posting announces the channel with Human in it, empty or not", (t) => {

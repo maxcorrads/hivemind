@@ -229,9 +229,10 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     "upload_usage_insert", "upload_usage_delete", "upload_usage_change", "idx_launch_requests_agent", "idx_task_updated_page", "idx_launch_task_worker",
     "idx_messages_thread_author_seq", "idx_messages_unread_cover", "idx_task_events_assignee", "idx_messages_human_chat",
     "idx_task_events_review", "idx_task_events_block", "idx_task_open", "idx_task_events_state"];
-  // hot_query_indexes (#478) drops two message indexes that wider ones start with; read_floors (#538) adds two triggers.
+  // hot_query_indexes (#478) drops two message indexes that wider ones start with; read_floors (#538) adds a trigger and
+  // makes the receipt deletion one move the floors' revision too.
   const superseded = ["idx_messages_channel_seq", "idx_messages_thread"];
-  const floors = ["ui_read_floor_receipt_delete", "ui_read_floor_message_move"];
+  const floors = ["ui_read_message_reads_delete", "ui_read_floor_message_move"];
   for (const name of superseded) assert.ok(before.schema.some(row => row.name === name) && !after.schema.some(row => row.name === name), name);
   const objects = (schema: SchemaRow[]) => schema.filter(row => !dropped.includes(row.tbl) && !rewritten.includes(row.tbl)
     && !added.includes(row.tbl) && row.name !== "adaptive_channel_deleted" && !performance.includes(row.name) && !superseded.includes(row.name)
