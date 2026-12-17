@@ -237,11 +237,13 @@ export function sessionActionBar(actions: SessionActions, agent: Agent, { onTerm
 
 /**
  * Open terminal's sheet, while the exact session it was opened for (its host, name and creation time, as they were when
- * it opened) is the only live session of its name the broker lists: the sheet attaches by name, so a session that ended,
- * was replaced under the same name, or got a namesake closes it, and nothing typed there reaches another session.
+ * it opened) is the only live session of its name the broker lists: a session that ended, was replaced under the same
+ * name, or got a namesake closes it. The sheet gets that exact session, which its terminal attaches to and no other
+ * (`attach.exact`): one made under the name after the page's last list is refused by the broker, not shown in its place,
+ * so nothing typed there reaches another session.
  */
 export function useTerminalFor(actions: Pick<SessionActions, "terminals" | "expected" | "listedExact">):
-  [string | null, (session: string | null) => void] {
+  [ExpectedSession | null, (session: string | null) => void] {
   const [open, setOpen] = useState<ExpectedSession | null>(null);
   const { sessions, broker } = actions.terminals;
   const known = broker === "connected" && sessions !== null;
@@ -251,7 +253,7 @@ export function useTerminalFor(actions: Pick<SessionActions, "terminals" | "expe
   // Only the session the actions name now, exactly: Open terminal is on only while the broker lists it so.
   const show = (name: string | null) => setOpen(name !== null && actions.expected?.name === name && actions.listedExact
     ? actions.expected : null);
-  return [open?.name ?? null, show];
+  return [open, show];
 }
 
 /** The confirmation of Stop session or Resume, the same on a card and in the agent panel. */

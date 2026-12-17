@@ -582,7 +582,13 @@ export function createTerminalHub(win: Win,
       const done = request<void>("clone", { type: "project-clone", id, host, cwd }, CLONE_TIMEOUT, { progress } as Partial<Pending>);
       return { done, cancel: () => { post({ type: "project-clone-cancel", id }); } };
     },
-    attach(session: string, cols: number, rows: number, handlers: TerminalStreamHandlers): TerminalAttachment {
+    /**
+     * A stream of `session`. With `expect` (its host, null for this Mac, and its creation time, as the page saw it listed),
+     * only that exact session: the broker lists it afresh and refuses one that ended or was made again under its name
+     * since (`no-such-session`), never attaching it in that one's place.
+     */
+    attach(session: string, cols: number, rows: number, handlers: TerminalStreamHandlers,
+      expect: { host: string | null; createdAt: number } | null = null): TerminalAttachment {
       const entry: StreamEntry = {
         handlers, stream: null, closed: false, size: terminalSize(cols, rows), sent: null, timer: null, held: [], heldBytes: 0,
       };
@@ -592,7 +598,10 @@ export function createTerminalHub(win: Win,
         queueMicrotask(() => failStream(entry, new TerminalRequestError(code, message)));
       };
       if (!terminalSessionName(session)) fail("bad-message", "Not a Hivemind session");
-      else if (!post({ type: "terminal-attach", id, session, ...entry.size })) fail("not-sent", "Terminals are available only in Hivemind.app");
+      else if (!post({ type: "terminal-attach", id, session, ...entry.size,
+        ...(expect ? { expect: { host: expect.host, createdAt: expect.createdAt } } : {}) })) {
+        fail("not-sent", "Terminals are available only in Hivemind.app");
+      }
       else {
         entry.sent = entry.size;
         pending.set(id, { kind: "attach", stream: entry });
@@ -668,6 +677,16 @@ export function agentTerminalSession(agent: Pick<Agent, "terminalSession"> | und
 export function liveSession(state: TerminalState, name: string | null): TerminalSessionInfo | null {
   if (!name || !state.sessions) return null;
   return state.sessions.find(item => item.name === name && item.alive) ?? null;
+}
+
+/**
+ * The live session of `name` the broker lists, and with `expect` only that exact one (the same host and creation time,
+ * and not the broker's estimate of it): a session made since under the name is another.
+ */
+export function liveExactSession(state: TerminalState, name: string | null,
+  expect: { host: string | null; createdAt: number } | null): TerminalSessionInfo | null {
+  const live = liveSession(state, name);
+  return !expect || (live && (live.host ?? null) === expect.host && live.createdAt === expect.createdAt && !live.provisional) ? live : null;
 }
 
 type SessionAgent = Pick<Agent, "name" | "project" | "removedAt" | "terminalSession">;

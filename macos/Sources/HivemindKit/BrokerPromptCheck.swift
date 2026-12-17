@@ -4,9 +4,9 @@ import Foundation
 // session no agent has joined from (docs/needs-you.md#not-joined), which reads the same way. The server names the
 // agents that look busy (online, no wait in flight) but have done nothing it saw for a few minutes, each with its
 // session; for each one the broker reads the session's active pane once, by the same steps and screen patterns as Wake
-// up's readiness check (PaneReader, WakeScreen), and says whether a prompt is on screen, with its words. It only reads:
-// nothing is typed. It reads the visible screen, of which the patterns look only at the bottom, and checks a session
-// at most once a minute whatever the server asks.
+// up's readiness check (PaneReader, WakeScreen), and says whether a prompt is on screen, with its words, every key or
+// ticket in them written `[key]` (ScreenRedaction.keys). It only reads: nothing is typed. It reads the visible screen,
+// of which the patterns look only at the bottom, and checks a session at most once a minute whatever the server asks.
 
 /// The bounds of a prompt check.
 public enum PromptCheck {
@@ -136,7 +136,8 @@ extension TerminalBroker {
     case .screen(let screen):
       let decision = WakeScreen.decide(screen)
       switch decision.readiness {
-      case .prompt: return .prompt(text: WakeScreen.promptText(screen) ?? "A prompt is on screen.", rule: decision.rule)
+      case .prompt:
+        return .prompt(text: WakeScreen.promptText(screen).map(ScreenRedaction.keys) ?? "A prompt is on screen.", rule: decision.rule)
       case .ready, .busy: return .clear(rule: decision.rule)
       case .unknown: return .unknown(rule: decision.rule)
       }
@@ -169,8 +170,9 @@ extension TerminalBroker {
     case .failure(let why): return .unknown(rule: PromptCheckOutcome.refused(why).rule)
     case .success(let read):
       let decision = WakeScreen.decide(read.screen)
-      let prompt = !read.shell && decision.readiness == .prompt ? WakeScreen.promptText(read.screen) : nil
-      if let login = WakeScreen.login(read.screen) { return .login(text: prompt ?? login.text, rule: login.rule) }
+      // A launch's dialog may show the ticket it joins with, unused yet: no key or ticket leaves the broker.
+      let prompt = (!read.shell && decision.readiness == .prompt ? WakeScreen.promptText(read.screen) : nil).map(ScreenRedaction.keys)
+      if let login = WakeScreen.login(read.screen) { return .login(text: prompt ?? ScreenRedaction.keys(login.text), rule: login.rule) }
       if read.shell { return .exited(rule: "pane.shell") }
       switch decision.readiness {
       case .prompt: return .prompt(text: prompt ?? "A prompt is on screen.", rule: decision.rule)

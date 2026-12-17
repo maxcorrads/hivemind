@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { DEFAULT_DISCONNECTED_AFTER_MS, PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_LIMIT, PROMPT_CHECK_QUIET_MS, UNJOINED_AFTER_MS,
-  type NeedsYouSummary, type NeedsYouUnjoined, type UnjoinedCheckResult } from "../shared/needs-you.ts";
+import { DEFAULT_DISCONNECTED_AFTER_MS, NEEDS_YOU_KINDS_HEADER, PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_LIMIT, PROMPT_CHECK_QUIET_MS,
+  promptWords, UNJOINED_AFTER_MS, type NeedsYouSummary, type NeedsYouUnjoined, type NeedsYouView,
+  type UnjoinedCheckResult } from "../shared/needs-you.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
@@ -58,7 +59,10 @@ function fixture(t: TestContext) {
       extraFlags: "", seniority: "mid", focus: "backend", maxConcurrent: 4, enabled: true };
     return hive.workerTemplates.create(human, alpha.id, { slug: "claude-mid", spec });
   };
-  return { hive, human, alpha, brain, events, signed, at, items, unjoined, sessions, read, record, template };
+  /** `GET /api/ui/needs-you` as a page asks for it: naming the newer item kinds it shows (`kinds`), or none (an older page). */
+  const page = async (kinds?: string) => (await app.request("/api/ui/needs-you",
+    { headers: kinds === undefined ? {} : { [NEEDS_YOU_KINDS_HEADER]: kinds } })).json() as Promise<NeedsYouView>;
+  return { hive, human, alpha, brain, events, signed, at, items, unjoined, sessions, read, record, template, page };
 }
 
 test("a reserved worker whose launch has not joined is listed a few minutes on, with its session, until it joins", async t => {
@@ -105,14 +109,15 @@ test("a relaunch of a known agent that never joined is listed, not taken for the
   f.hive.identity.join({ role: "worker", resumeName: forge.agent.name, terminalSession: "hm-alpha-forge" });
   assert.deepEqual(f.items(), []);
 
-  // A CLI that passes no session label on: its agent, heard from since the session started, joined from it.
+  // A CLI that passes no session label on: its agent, which joined after the session started, joined from it.
   const quill = f.hive.identity.join({ role: "worker", seniority: "mid", project: "alpha" });
   const now = Date.now();
   f.sessions([{ name: "hm-alpha-quill", agent: quill.agent.name, createdAt: now - UNJOINED_AFTER_MS - 5_000 }]);
   assert.deepEqual(f.unjoined(), []);
-  updateRows(f.hive, "agents", { last_seen_at: now - UNJOINED_AFTER_MS - 2_000, online: 0 }, { id: quill.agent.id });
+  updateRows(f.hive, "agents", { last_seen_at: now, joined_at: now - UNJOINED_AFTER_MS - 2_000, online: 1 }, { id: quill.agent.id });
   f.sessions([{ name: "hm-alpha-quill", agent: quill.agent.name, createdAt: now - UNJOINED_AFTER_MS - 1_000 }]);
-  assert.deepEqual(f.unjoined().map(item => item.agent?.id), [quill.agent.id], "not heard from since: it never joined from it");
+  assert.deepEqual(f.unjoined().map(item => item.agent?.id), [quill.agent.id],
+    "it last joined before the session started, though heard from since: it never joined from it");
 });
 
 test("a new agent's launch is listed with no agent until an agent joins from it; a doubt lists nothing", async t => {
@@ -240,4 +245,144 @@ test("launcher channel: the reads of unjoined sessions go over the signed channe
     { results: [], unjoined: Array.from({ length: 2 * PROMPT_CHECK_LIMIT + 1 }, () => f.read({ session: exact })) }]) {
     assert.equal((await f.signed("PUT", "/api/launcher/prompts", bad)).status, 400, JSON.stringify(bad).slice(0, 80));
   }
+});
+
+test("a page opened before the upgrade gets no Not joined item, and a count without it; a page that shows them gets them", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  const quill = f.hive.identity.join({ role: "worker", seniority: "mid", project: "alpha", terminalSession: "hm-alpha-quill" });
+  f.sessions([{ name: "hm-alpha-quill", agent: quill.agent.name, createdAt: start - 1_000 },
+    { name: "hm-alpha-new-1", agent: null, createdAt: start }]);
+  f.at(start + DEFAULT_DISCONNECTED_AFTER_MS);
+  const kinds = (view: NeedsYouView) => view.projects.flatMap(group => group.items.map(item => item.kind)).sort();
+  // Its bundle takes a kind it does not know for a disconnected agent's card, and throws on it: it never gets one.
+  const older = await f.page();
+  assert.deepEqual([kinds(older), older.count], [["disconnected"], 1], "the headline counts what it shows");
+  const current = await f.page("unjoined");
+  assert.deepEqual([kinds(current), current.count], [["disconnected", "unjoined"], 2]);
+  assert.deepEqual(kinds(await f.page("unjoined, something-newer")), ["disconnected", "unjoined"]);
+  assert.equal(f.hive.needsYou.summary().count, 2, "the server's own count is every item's");
+});
+
+test("an unnamed launch is not hidden by another launch's agent, nor by one that joined before it on this Mac; a guess is never kept", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  // An agent that joined without a session label two minutes before a launch here, and went offline.
+  const early = f.hive.identity.join({ role: "worker", seniority: "mid", project: "alpha" });
+  updateRows(f.hive, "agents", { online: 0, created_at: start - 120_000, joined_at: start - 120_000, last_seen_at: start - 120_000 },
+    { id: early.agent.id });
+  // A reserved worker whose CLI passes no label on claims its ticket after the launch started: it is its own launch's.
+  const { agent: reserved, ticket } = f.hive.identity.reserve(f.brain.agent, f.template(), null);
+  f.at(start + 10_000);
+  f.hive.identity.join({ role: "worker", claim: ticket });
+  f.sessions([{ name: "hm-alpha-new-1", agent: null, createdAt: start }]);
+  f.at(start + UNJOINED_AFTER_MS);
+  assert.deepEqual(f.unjoined().map(item => item.session.name), ["hm-alpha-new-1"],
+    "this Mac's tmux and the server read one clock; a template's worker is no new agent");
+  const own = `hm-alpha-${reserved.name.toLowerCase()}`;
+  f.sessions([{ name: "hm-alpha-new-1", agent: null, createdAt: start }, { name: own, agent: reserved.name, createdAt: start + 5_000 }]);
+  assert.deepEqual(f.unjoined().map(item => item.session.name), ["hm-alpha-new-1"], "the worker joined from its own launch");
+  // On a host, whose clock may run ahead, the same agent may be its new agent: a guess, so nothing is listed.
+  f.sessions([{ name: "hm-alpha-new-2", host: HOST, agent: null, createdAt: start }]);
+  assert.deepEqual(f.unjoined(), []);
+  // An agent new to the project since the launch here, reporting no session: maybe its own, so nothing is listed...
+  f.sessions([{ name: "hm-alpha-new-1", agent: null, createdAt: start }]);
+  const later = f.hive.identity.join({ role: "worker", seniority: "junior", project: "alpha" });
+  assert.deepEqual(f.unjoined(), []);
+  // ...but a guess is never kept: once that agent is gone, the launch is listed again.
+  f.hive.identity.removeAgent(f.human, later.agent.name);
+  assert.deepEqual(f.unjoined().map(item => item.session.name), ["hm-alpha-new-1"]);
+});
+
+test("a resume that joined just after its session started is its own launch, whatever the heartbeat left, here and on a host ahead", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  const forge = f.hive.identity.join({ role: "worker", seniority: "mid", project: "alpha", terminalSession: "hm-alpha-forge" });
+  const quill = f.hive.identity.join({ role: "worker", seniority: "mid", project: "alpha", terminalSession: "hm-alpha-quill" });
+  // A heartbeat at 60 s; the sessions are made again at 62 s and resumed from at 66 s, within the heartbeat's throttle.
+  f.at(start + 60_000);
+  f.hive.identity.touch(forge.agent.id);
+  f.hive.identity.touch(quill.agent.id);
+  f.at(start + 66_000);
+  f.hive.identity.join({ role: "worker", resumeName: forge.agent.name, terminalSession: "hm-alpha-forge" });
+  f.hive.identity.join({ role: "worker", resumeName: quill.agent.name, terminalSession: "hm-alpha-quill" });
+  assert.equal(f.hive.identity.getAgent(forge.agent.id).lastSeenAt, start + 60_000, "the join wrote no heartbeat");
+  // Forge's session is this Mac's; Quill's is on a host whose clock runs a minute ahead.
+  f.sessions([{ name: "hm-alpha-forge", agent: forge.agent.name, createdAt: start + 62_000 },
+    { name: "hm-alpha-quill", host: HOST, agent: quill.agent.name, createdAt: start + 62_000 + 60_000 }]);
+  f.at(start + 66_000 + UNJOINED_AFTER_MS);
+  assert.deepEqual(f.unjoined(), []);
+  // Hours later they are disconnected agents, with their sessions to resume.
+  f.at(start + 60_000 + DEFAULT_DISCONNECTED_AFTER_MS);
+  assert.deepEqual(f.items().map(item => [item.kind, "agent" in item ? item.agent?.name : null]).sort(),
+    [["disconnected", forge.agent.name], ["disconnected", quill.agent.name]].sort());
+});
+
+test("an agent heard from on one host says nothing of a session made since under its name on another", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  const remote = { name: "hm-alpha-vega", host: HOST, agent: "Vega", createdAt: start - 10_000 };
+  const vega = f.hive.identity.join({ role: "worker", seniority: "mid", project: "alpha", terminalSession: "hm-alpha-vega" });
+  updateRows(f.hive, "agents", { name: "Vega" }, { id: vega.agent.id });
+  f.sessions([remote]);
+  f.at(start + UNJOINED_AFTER_MS);
+  assert.deepEqual(f.unjoined(), []);
+  // A relaunch here, under the same name, that never joins.
+  const here = { name: "hm-alpha-vega", agent: "Vega", createdAt: start + 10 * 60_000 };
+  f.sessions([remote, here]);
+  f.at(here.createdAt + UNJOINED_AFTER_MS);
+  const listed = () => f.unjoined().map(item => `${item.session.host?.id ?? "here"}/${item.session.name}`);
+  assert.deepEqual(listed(), ["here/hm-alpha-vega"]);
+  // Vega, on the host, is heard from: still nothing joined here.
+  updateRows(f.hive, "agents", { last_seen_at: Date.now(), online: 1 }, { id: vega.agent.id });
+  assert.deepEqual(listed(), ["here/hm-alpha-vega"]);
+  // The host cannot be reached for a while (its sessions are not listed): the one here is still not joined.
+  f.sessions([here]);
+  assert.deepEqual(listed(), ["here/hm-alpha-vega"]);
+});
+
+test("a host that cannot be reached for a while forgets no join; a week without it does", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  const a = { name: "hm-alpha-lyra-a", host: HOST, agent: null, createdAt: start - 10_000 };
+  const b = { name: "hm-alpha-lyra-b", agent: null, createdAt: start + 60_000 };
+  const lyra = f.hive.identity.join({ role: "worker", seniority: "mid", project: "alpha", terminalSession: a.name });
+  f.sessions([a]);
+  f.at(start + 30_000);
+  assert.deepEqual(f.unjoined(), []);
+  // It resumes from B; A's host then drops off the broker's list, and comes back.
+  f.at(start + 70_000);
+  f.hive.identity.join({ role: "worker", resumeName: lyra.agent.name, terminalSession: b.name });
+  f.sessions([a, b]);
+  f.at(start + 70_000 + UNJOINED_AFTER_MS);
+  assert.deepEqual(f.unjoined(), []);
+  f.sessions([b]);
+  assert.deepEqual(f.unjoined(), []);
+  f.at(start + 70_000 + 2 * UNJOINED_AFTER_MS);
+  f.sessions([a, b]);
+  assert.deepEqual(f.unjoined(), [], "A, unchanged, is still the session Lyra joined from");
+  // A host away for more than a week: what was kept of its sessions goes.
+  f.sessions([b]);
+  f.at(start + 8 * 24 * 60 * 60_000);
+  assert.deepEqual(f.unjoined(), []);
+  f.sessions([a, b]);
+  assert.deepEqual(f.unjoined().map(item => item.session.name), [a.name]);
+});
+
+test("a launch's ticket, or a key, on its screen never reaches Needs you, its notice or the API", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  const ticket = `hmc_${"0123456789abcdef".repeat(3)}`;
+  f.sessions([{ name: "hm-alpha-new-1", agent: null, createdAt: start }]);
+  f.at(start + UNJOINED_AFTER_MS);
+  const dialog = `Tool use\nhivemind - join(role: "worker", claim: "${ticket.slice(0, 30)}\n${ticket.slice(30)}", terminalSession:\n` +
+    `"hm-alpha-new-1") (MCP)\nDo you want to proceed?\n❯ 1. Yes\nexport KEY=sk-ant-api03-abcdef123456`;
+  f.record(f.read({ session: { name: "hm-alpha-new-1", createdAt: start }, state: "prompt", rule: "prompt.do-you-want", text: dialog }));
+  const [item] = f.unjoined();
+  assert.equal(item?.reason?.text, `Tool use\nhivemind - join(role: "worker", claim: "[key]", terminalSession:\n"hm-alpha-new-1") (MCP)\n` +
+    "Do you want to proceed?\n❯ 1. Yes\nexport KEY=[key]");
+  const shown = JSON.stringify([await f.page("unjoined"), f.hive.needsYou.notices()]);
+  assert.ok(!shown.includes("hmc_") && !shown.includes("sk-ant") && !shown.includes(ticket.slice(30)));
+  // The same for an agent's prompt, from the screen or its hook.
+  assert.equal(promptWords(`Allow command\ncurl -H "Authorization: Bearer ghp_abcdef1234567890"`), "Allow command\ncurl -H \"Authorization: Bearer [key]\"");
 });

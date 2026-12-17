@@ -587,7 +587,7 @@ public final class BrokerConnection {
       } else {
         send(.error(BrokerProtocolError(.badMessage, "no such host")), id: id)
       }
-    case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .killExact, .attachCommand, .wake:
+    case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .attachExact, .kill, .killExact, .attachCommand, .wake:
       enqueue(frame)
     }
   }
@@ -663,6 +663,8 @@ public final class BrokerConnection {
       await launch(launches, id: id)
     case .attach(let session, let size):
       await attach(session, size: size, id: id)
+    case .attachExact(let session, let size, let expect):
+      await attachExact(session, size: size, expect: expect, id: id)
     case .kill(let session):
       await kill(session, id: id)
     case .killExact(let session, let expect):
@@ -982,6 +984,46 @@ public final class BrokerConnection {
                                          environment: BrokerEnvironment.attach(from: spec.environment), size: size), id: id)
       }
     }
+  }
+
+  /// An attach to exactly the session the client saw (Needs you's and the agent panel's Open terminal): listed afresh on
+  /// its host (or this Mac), it must still have the expected creation time; then it is attached there as `attach` does.
+  /// A session that ended, or was made again under its name since, is refused, never attached in its place. tmux names
+  /// the session to attach to; between that list and the attach a session made again within the same moment would pass.
+  private func attachExact(_ session: SessionName, size: TerminalSize, expect: BrokerSessionExpectation, id: String?) async {
+    guard let broker else { return }
+    guard streams.count < BrokerLimits.maxStreamsPerClient else { return send(.error(Self.tooManyStreams), id: id) }
+    let changed = BrokerProtocolError(.noSuchSession, "\(session) is no longer the session you opened; nothing was attached")
+    if let hostID = expect.host {
+      guard let host = broker.deps.remoteHosts?.brokerHosts.first(where: { $0.id == hostID }), host.ready else {
+        return send(.error(code: .internal, message: "cannot reach the host of \(session) to show it", stream: nil), id: id)
+      }
+      // Only a list made now proves which session holds the name; a failed one leaves the last list, which does not.
+      let listed = await broker.freshSessions(on: host)
+      guard isOpen else { return }
+      guard let listed else {
+        return send(.error(code: .internal, message: "the sessions of \(host.label) could not be listed just now, so \(session) was not shown",
+                           stream: nil), id: id)
+      }
+      guard listed.contains(where: { $0.name == session && $0.alive && expect.matches($0) }) else { return send(.error(changed), id: id) }
+      let terminal = await broker.terminalOnHost(session, host: host)
+      guard isOpen else { return }
+      switch terminal {
+      case .failure(let error): send(.error(error), id: id)
+      case .success(let spec):
+        open(session, BrokerTerminalSpec(executable: spec.executable.path, arguments: spec.arguments,
+                                         environment: BrokerEnvironment.attach(from: spec.environment), size: size), id: id)
+      }
+      return
+    }
+    guard let tmux = broker.tmux else { return send(.error(Self.tmuxMissing), id: id) }
+    let listed = await broker.listLocalSessions()
+    guard isOpen else { return }
+    guard case .success(let sessions) = listed, sessions.contains(where: { $0.name == session && $0.alive && expect.matches($0) }) else {
+      return send(.error(changed), id: id)
+    }
+    open(session, BrokerTerminalSpec(
+      executable: tmux.executable, arguments: tmux.attach(session), environment: broker.attachEnvironment, size: size), id: id)
   }
 
   /// A new stream of `session`, its PTY running `spec`.

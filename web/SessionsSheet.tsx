@@ -64,15 +64,17 @@ type Group = { slug: string | null; name: string; sessions: TerminalSessionInfo[
  * Open shows it here, Terminal.app attaches a window (the Mac only), the row menu copies the attach command or
  * terminates the session after a confirmation, and Terminate all ends every session of the project after one. Other
  * projects' sessions are counted in the footer and shown on request. `initialSession` opens with that session's
- * terminal shown. `project` is the current project's slug; without one it is the initial session's project, and with
- * none known every project's sessions are listed.
+ * terminal shown: by name, or exactly the session a card named (its host and creation time), which is then the only
+ * one shown, never another made since under its name; a row's Open shows the session its name holds. `project` is the
+ * current project's slug; without one it is the initial session's project, and with none known every project's
+ * sessions are listed.
  */
-export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSession = null, project, onLaunch }: {
+export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSession: initial = null, project, onLaunch }: {
   agents: Agent[];
   projects: Project[];
   onClose: () => void;
   loadScreen?: () => Promise<ScreenFactory>;
-  initialSession?: string | null;
+  initialSession?: string | ExpectedSession | null;
   project?: string | null;
   /** Opens the Launch agent sheet; no Launch agent button without it. */
   onLaunch?: () => void;
@@ -81,7 +83,10 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
   const hub = terminalHub();
   // Terminal.app is there whenever the page is in Hivemind.app.
   const terminalApp = state.native;
+  const initialSession = typeof initial === "string" || initial === null ? initial : initial.name;
   const [open, setOpen] = useState<string | null>(initialSession);
+  // Exactly the session `open` names, when it was opened for one: the terminal attaches to it and no other.
+  const [openExact, setOpenExact] = useState<ExpectedSession | null>(typeof initial === "string" ? null : initial);
   // The session last shown here, highlighted in the list once back from its terminal.
   const [current, setCurrent] = useState<string | null>(initialSession);
   // What Terminate and Terminate all were confirmed for: each session exactly as it was listed (host, name, creation
@@ -138,7 +143,8 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
   const otherCount = groups.reduce((total, group) => total + group.sessions.length, 0);
   const title = scoped ? projectName(currentProject) : "All projects";
 
-  const openHere = (name: string) => { setError(null); setNotice(null); setOpen(name); setCurrent(name); };
+  // A row shows the session its name holds now, as the list shows it.
+  const openHere = (name: string) => { setError(null); setNotice(null); setOpen(name); setCurrent(name); setOpenExact(null); };
   const openInTerminal = (name: string) => {
     setError(null);
     if (!hub?.open(name)) setError("Could not ask Hivemind to open Terminal.");
@@ -241,7 +247,7 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
         </header>
         <div className="sheet-body">
           {error && <p className="err" role="alert">{error}</p>}
-          {open ? <TerminalPanel session={open} loadScreen={loadScreen} /> : <>
+          {open ? <TerminalPanel session={open} expect={openExact?.name === open ? openExact : null} loadScreen={loadScreen} /> : <>
             {notice && <p className="term-copied" role="status">{notice}</p>}
             {blocker && <TerminalNotice blocker={blocker} />}
             {known && mine.length === 0 && (

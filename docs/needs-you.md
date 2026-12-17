@@ -414,19 +414,28 @@ and nothing else would say so: Needs you lists the session as **Not joined**.
 
 **Which sessions.** Every session the broker lists (`PUT /api/launcher/sessions`) whose launch recorded a project of the
 hive, 5 minutes (`UNJOINED_AFTER_MS`) after tmux created it, unless an agent of that project joined from it, as far as
-Hivemind can tell:
+Hivemind can tell. What counts is the agent's last join, as the join itself records it (`agents.joined_at`, whatever
+the heartbeat's throttle left of its last contact), never a heartbeat: an agent heard from on one host says nothing of a
+session made since on another under the same name. Certainly joined:
 
-- an agent that reported the session on its last join (`agent.terminalSession`) and was heard from since the session
-  started;
-- the agent the launch recorded, heard from since, when it reports no session (a CLI that does not pass the label on);
-- for a new agent's launch (`hm-<project>-new-<n>`, recorded for no agent), any agent that joined the project for the
-  first time since (give or take five minutes for a host's clock) reporting no session: it may well be the one it
-  started. A doubt lists nothing.
+- an agent whose last join reported the session's name (`agent.terminalSession`), when this is the only session of that
+  name the broker lists that its record allows to be that agent's (its project, no other agent's name) and that tmux
+  created before that join;
+- the agent the launch recorded, reporting no session (a CLI that does not pass the label on), when this is the only
+  session recorded for it that tmux created before its last join.
 
-A session an agent was seen to join from is never listed afterwards while the server runs, whatever its agent does
-since. A session recorded for an agent the project does not have (removed, archived, a name it does not know), or for no
-project of the hive, is not listed: nobody is to join from it. The times compare the server's clock with the session's
-host's, with no allowance where it would hide a relaunch that never joined (its agent was last heard from just before).
+A guess lists nothing either, and is never remembered: the agent the launch recorded, reporting no session, joined after
+several of its sessions started; or, for a new agent's launch (`hm-<project>-new-<n>`, recorded for no agent), an agent
+new to the project since tmux created the session, reporting no session, that no listed session's launch was for and no
+template reserved: it may be the one it started.
+
+A session of this Mac's tmux reads the server's clock, so it gets no allowance: a relaunch made just after its agent was
+last heard from, or after an agent joined, is no join. A host's session reads its host's clock, and gets five minutes,
+as the disconnected match allows. A session certainly joined is never listed afterwards while the server runs, whatever
+its agent does since; that is kept while the session may still run: a session of this Mac that is no longer listed has
+ended, a host's goes once its host lists another session under its name, or after a week without being listed (a host
+that cannot be reached lists none of its sessions meanwhile). A session recorded for an agent the project does not have
+(removed, archived, a name it does not know), or for no project of the hive, is not listed: nobody is to join from it.
 A session listed here is not also listed as a disconnected agent's.
 
 **Why.** From the moment such a session is 3 minutes old, Hivemind Server.app's broker reads its pane with the prompt
@@ -438,15 +447,32 @@ words of a sign-in menu, else the lines that show the problem); a **prompt** wit
 a shell is left); or nothing telling (`clear`: its composer or a turn; `unknown`). The server asks for each such
 session again 2 minutes after its last read, the never read first, then the least recently read, 16 at most per round.
 The card shows the newest telling read: a read that cannot tell keeps it, one with no problem on screen clears it, and
-a read that began before the one kept is dropped. So the card listed at 5 minutes says why already.
+a read that began before the one kept is dropped. So the card listed at 5 minutes says why already. A key or a ticket
+on screen is never reported: the launch's join call may show its reserved worker's ticket in a permission dialog before
+it is used, so the broker writes every Hivemind session key and ticket (`hm_`, `hmc_`) and the common API keys and tokens
+as `[key]`, also one a dialog wrapped onto the next line, and the server does the same with any words it keeps
+(`redactKeys`). The agents' results are posted first, then the launches' apart, after at most 45 seconds of reads in a
+round, each post under 120 KiB: a host that answers slowly never holds the agents' results back.
 
 **It leaves** when an agent joins from the session, when the broker no longer lists it (stopped from the Terminals
 sheet, or its reserved worker withdrawn after 30 minutes, which stops it), or when the agent it was launched for is
 removed or archived. The notification says who has not joined and why: "Forge has not joined · Alpha" with the CLI's
 words ("Its terminal shows a login problem: Not logged in · Please run /login").
 
-**What remains.** What the server knows of a launch's reads lives in its memory: a restart forgets them, and reads the
-session again. A launch into a session that already ran its agent (a running session reused by Launch agent) is not told
+**Older pages.** A Human page opened before the upgrade runs the old bundle, which would take a Not joined item for a
+disconnected agent's card and fail on it. The view (`GET /api/ui/needs-you`) lists Not joined only to a page that names
+it in the `x-hivemind-needs-you-kinds` header (`unjoined`), as this release's pages do; an older page gets the view
+without it, its count too. Its sidebar count still counts it until it reloads. Server.app notifies of it from the first
+answer that holds its session list, as of a disconnected session (a launch that had not joined then is learned, not
+notified), once per launch, and withdraws it when an agent joins from it.
+
+**Open terminal** shows exactly the session the card names: the page asks for that session with its host and creation
+time (`terminal-attach` with `expect`, the broker's `attach.exact`), and the broker lists it afresh first. One made
+again under its name after the page's last list is refused, not shown in its place.
+
+**What remains.** What the server knows of a launch's reads, and the sessions it saw an agent join from, live in its
+memory: a restart forgets them, and reads the session again; a session whose agent joined from it and has since joined
+from another is then listed again. A launch into a session that already ran its agent (a running session reused by Launch agent) is not told
 apart from that agent's own: its agent was heard from since the session started. A session launched as a new agent whose
 CLI does not pass the session label on is not listed once any agent joined the project since it started. A command that
 is not an agent CLI, launched in a project's session, is listed too: it never joins. Not joined is not counted in the
@@ -468,9 +494,11 @@ it), so the apps, the tests and the fixtures read one copy. It holds:
   (`esc to interrupt`); `footer.*` an idle composer's footer (Codex's `context left`, `? for shortcuts`, `⏎ send`, Claude
   Code's mode line). `login.*` rules (version 3) are the CLIs' login problems, read only for a launch no agent has joined
   from ([Not joined](#not-joined)): `not logged in`; Claude Code's `run /login` and `select login method`; Codex's
-  `sign in again`, `sign in with chatgpt`, `sign in with device code`, `codex login`; Cursor's `to log in`, `log in
-  again`, `log in first`, `cursor-agent login`. They decide no readiness: an agent at work may quote such words in its
-  conversation, and Wake up and the prompt check read its screen as before.
+  `sign in again`, `sign in with chatgpt`, `sign in with device code`; Cursor's `press any key to log in`, `please log
+  in again`, `log in first with`. Whole phrases of a login problem, never a command's name (a shell's history shows
+  `codex login status` above "Logged in using ChatGPT") nor a common word (`to log in` is in "to log information"). They
+  decide no readiness: an agent at work may quote such words in its conversation, and Wake up and the prompt check read
+  its screen as before.
 - `structural`: the rules decided by the screen's shape, named so a log line can name them: `menu.pointer-number` (a
   pointer then an option number at the bottom), `menu.above-composer` (the same above an idle composer),
   `prompt.numbered-option` (a numbered option from the composer's box down), `composer.box` (a `>` line between two
@@ -591,9 +619,9 @@ closed. These are the only notifications Needs you sends; there are no other cha
   a job that ran again and finished again. A launch that has not joined is one item per session
   (`unjoined:<host>/<name>@<created>`).
   The items that already waited when Hivemind Server started are not notified: you see them in the view. That holds
-  for disconnected sessions and host problems too, which the server only learns once Hivemind Server has reported its
-  sessions and hosts: until then their absence is not taken for a resolution, and once they are known, those already
-  there are not new.
+  for disconnected sessions, launches that have not joined and host problems too, which the server only learns once
+  Hivemind Server has reported its sessions and hosts: until then their absence is not taken for a resolution, and once
+  they are known, those already there are not new.
 - **A stall is what the running server saw.** Whether an agent has a `wait` in flight lives in the server's memory, so
   a server restart forgets it (and a turn its CLI reported ending): the stall's notification is removed, and an agent
   still not listening is marked stalled again 5 minutes after the restart, listed once the threshold passes, and
@@ -638,7 +666,8 @@ which the server holds in memory only:
   server asked for such reads, `unjoined: [{session, state: "login"|"prompt"|"exited"|"clear"|"unknown", rule, text?,
   at}]` (at most 32): what the broker read on sessions no agent has joined from, `text` the words of a login problem or
   a prompt. One counts only for a session that is such a session now (the very one), and not when it began before the
-  read already kept. See [Not joined](#not-joined).
+  read already kept. Server.app posts the agents' results and the launches' apart (`{results: [], unjoined}`), each
+  post under 120 KiB, split as it needs. See [Not joined](#not-joined).
 
 An agent's session is the one its last join reported (`agent.terminalSession`), but only when the broker's record of
 it agrees: the same project, no other agent's name, created before the agent was last seen (give or take five minutes
@@ -651,7 +680,9 @@ and name.
 
 Human UI (Human only; agents get 403):
 
-- `GET /api/ui/needs-you` returns the view:
+- `GET /api/ui/needs-you` returns the view. The item kinds added since pages were first served (`unjoined`) are listed
+  only when the request names them in `x-hivemind-needs-you-kinds` (a comma list); without it, the view leaves them
+  out, and `count` with them (see [Not joined](#not-joined)):
 
   ```json
   { "count": 3, "revision": "3f9a1c2e.17", "at": 1765900000000, "sessionsKnown": true,

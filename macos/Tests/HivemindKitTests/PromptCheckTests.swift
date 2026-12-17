@@ -175,6 +175,46 @@ struct BrokerLaunchCheckTests {
   }
 }
 
+/// The fixture of a launch's join dialog (src/shared/cli-screen-fixtures/claude-join-permission.json), its ticket redacted.
+private func joinDialog() throws -> ScreenFixture {
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent("src/shared/cli-screen-fixtures/claude-join-permission.json")
+  return try JSONDecoder().decode(ScreenFixture.self, from: Data(contentsOf: file))
+}
+
+// A launch's screen before it joins may show its single-use ticket (a join call's arguments in a permission dialog):
+// neither check reports it, nor any other key, also when the dialog wraps it at its edge.
+@MainActor
+struct ScreenKeyRedactionTests {
+  private let ticket = "hmc_" + String(repeating: "0123456789abcdef", count: 3)
+
+  @Test func aTicketOrAKeyOnScreenIsNeverReportedByEitherCheck() async throws {
+    let fixture = try joinDialog()
+    let h = BrokerHarness()
+    h.tmux.add("hm-acme-atlas", agent: "Atlas")
+    await h.start()
+    let expect = BrokerSessionExpectation(host: nil, createdAt: Int64(h.tmux.sessions["hm-acme-atlas"]!.created) * 1000)
+    h.tmux.sessions["hm-acme-atlas"]!.command = "claude"
+    h.tmux.sessions["hm-acme-atlas"]!.screen = fixture.shown.replacingOccurrences(of: "[key]", with: ticket)
+    let launch = await h.broker.checkLaunch(atlas, expect: expect)
+    #expect(launch == .prompt(text: fixture.expect.text!, rule: "prompt.do-you-want"), "the fixture's words, its ticket [key]")
+    h.scheduler.clock = h.scheduler.clock.addingTimeInterval(PromptCheck.minInterval)
+    #expect(await h.broker.checkPrompt(atlas, expect: expect) == .prompt(text: fixture.expect.text!, rule: "prompt.do-you-want"))
+    #expect(!h.logs.contains { $0.contains("hmc_") })
+  }
+
+  @Test func aKeyWrappedAtTheScreensEdgeGoesWholeAndWordsAroundItStay() {
+    #expect(ScreenRedaction.keys("claim: \"\(ticket)\"") == "claim: \"[key]\"")
+    #expect(ScreenRedaction.keys("claim: \"\(ticket.prefix(30))\n\(ticket.dropFirst(30))\", terminalSession:")
+            == "claim: \"[key]\", terminalSession:", "its rest at the start of the next line goes too")
+    #expect(ScreenRedaction.keys("token hm_\(String(repeating: "a1", count: 24))\nDo you want to proceed?")
+            == "token [key]\nDo you want to proceed?", "a word that follows on the next line stays")
+    #expect(ScreenRedaction.keys("export KEY=sk-ant-api03-abcdef123456 ghp_abcdef123456 AKIAABCDEF123456")
+            == "export KEY=[key] [key] [key]")
+    #expect(ScreenRedaction.keys("disk-usage task-list hm_ab") == "disk-usage task-list hm_ab", "no key")
+  }
+}
+
 /// The server's side of the round: its instance proof, the checks it answers, and the results it takes.
 private actor PromptHTTPFake: LauncherHTTP {
   let secret: InstanceSecret
@@ -273,8 +313,11 @@ struct PromptWatchServiceTests {
     try await watch.roundOnce()
     #expect(asked.checks == ["hm-acme-new-1@1700000002000", "hm-acme-new-3@6"], "a malformed host is never read")
     let posts = await http.recorded(PromptWatchService.resultsPath)
-    let body = try JSONSerialization.jsonObject(with: posts[0].httpBody!) as! [String: [[String: Any]]]
-    #expect(body["results"]!.map { $0["agentId"] as? String } == ["a1"])
+    #expect(posts.count == 2, "the agents' results, then the launches' apart")
+    let first = try JSONSerialization.jsonObject(with: posts[0].httpBody!) as! [String: [[String: Any]]]
+    #expect(first["results"]!.map { $0["agentId"] as? String } == ["a1"] && first["unjoined"] == nil)
+    let body = try JSONSerialization.jsonObject(with: posts[1].httpBody!) as! [String: [[String: Any]]]
+    #expect(body["results"]!.isEmpty)
     let unjoined = body["unjoined"]!
     #expect(unjoined.count == 1 && (unjoined[0]["session"] as? [String: Any])?["name"] as? String == "hm-acme-new-1")
     #expect(unjoined[0]["state"] as? String == "login" && unjoined[0]["rule"] as? String == "login.not-logged-in")
@@ -287,9 +330,64 @@ struct PromptWatchServiceTests {
     let older = PromptWatchService(server: { current }, check: { _, _ in .clear(rule: "composer.box") }, http: http)
     try await older.roundOnce()
     let all = await http.recorded(PromptWatchService.resultsPath)
-    #expect(all.count == 2, "nothing read, nothing reported")
-    let second = try JSONSerialization.jsonObject(with: all[1].httpBody!) as! [String: Any]
+    #expect(all.count == 3, "nothing read, nothing reported")
+    let second = try JSONSerialization.jsonObject(with: all[2].httpBody!) as! [String: Any]
     #expect(second["unjoined"] == nil && (second["results"] as? [[String: Any]])?.count == 1)
+  }
+
+  @Test func theAgentsResultsArePostedBeforeAnyLaunchIsReadAndASlowHostHoldsNoRoundLong() async throws {
+    let http = PromptHTTPFake(secret: secret)
+    let host = "20000000-0000-4000-8000-000000000001"
+    let launches = (1...16).map { #"{"session":{"name":"hm-acme-new-\#($0)","host":"\#(host)","createdAt":\#($0)}}"# }
+    await http.answer(#"{"checks":[{"agentId":"a1","session":{"name":"hm-acme-atlas","createdAt":1}}],"unjoined":[\#(launches.joined(separator: ","))]}"#)
+    let clock = SteppingClock(1_700_000_000)
+    let asked = Asked()
+    let current = server
+    let watch = PromptWatchService(server: { current }, check: { _, _ in .prompt(text: "Do you want to proceed?", rule: "prompt.do-you-want") },
+      checkLaunch: { session, _ in
+        asked.checks.append("\(session) after \(await http.recorded(PromptWatchService.resultsPath).count) post")
+        clock.advance(30) // a host that does not answer: each read takes until its timeout
+        return .unknown(rule: "host.unreachable")
+      }, http: http, now: { clock.now() })
+    try await watch.roundOnce()
+    #expect(asked.checks == ["hm-acme-new-1 after 1 post", "hm-acme-new-2 after 1 post"],
+            "the agents' results went first; no read starts \(PromptWatchService.maxLaunchSeconds) s on")
+    let posts = await http.recorded(PromptWatchService.resultsPath)
+    #expect(posts.count == 2)
+    let agents = try JSONSerialization.jsonObject(with: posts[0].httpBody!) as! [String: [[String: Any]]]
+    #expect(agents["results"]!.map { $0["agentId"] as? String } == ["a1"] && agents["unjoined"] == nil)
+    let read = try JSONSerialization.jsonObject(with: posts[1].httpBody!) as! [String: [[String: Any]]]
+    #expect(read["results"]!.isEmpty && read["unjoined"]!.map { ($0["session"] as? [String: Any])?["name"] as? String }
+      == ["hm-acme-new-1", "hm-acme-new-2"], "the rest wait for the next round")
+  }
+
+  @Test func theMostResultsOfBothKindsWithTheLongestWordsGoInPostsTheServerTakes() async throws {
+    let http = PromptHTTPFake(secret: secret)
+    let agents = (1...PromptWatchService.maxChecks).map { #"{"agentId":"a\#($0)","session":{"name":"hm-acme-a\#($0)","createdAt":\#($0)}}"# }
+    let launches = (1...PromptWatchService.maxChecks).map { #"{"session":{"name":"hm-acme-new-\#($0)","createdAt":\#($0)}}"# }
+    await http.answer(#"{"checks":[\#(agents.joined(separator: ","))],"unjoined":[\#(launches.joined(separator: ","))]}"#)
+    // Each character 8 bytes of UTF-8 and 4 UTF-16 code units: words the broker allows, which no one post can carry all of.
+    let words = String(repeating: "👍🏽", count: PromptCheck.maxText)
+    let current = server
+    let watch = PromptWatchService(server: { current }, check: { _, _ in .prompt(text: words, rule: "prompt.do-you-want") },
+      checkLaunch: { _, _ in .login(text: words, rule: "login.not-logged-in") }, http: http, now: { Date(timeIntervalSince1970: 1_700_000_000) })
+    try await watch.roundOnce()
+    let posts = await http.recorded(PromptWatchService.resultsPath)
+    #expect(posts.count == 4, "each kind in two posts")
+    var reported = (agents: 0, launches: 0)
+    for post in posts {
+      #expect(post.httpBody!.count <= PromptWatchService.maxBody, "under the server's limit")
+      let body = try JSONSerialization.jsonObject(with: post.httpBody!) as! [String: [[String: Any]]]
+      #expect(body["results"]!.isEmpty || body["unjoined"] == nil, "never both kinds in one post")
+      reported.agents += body["results"]!.count
+      reported.launches += body["unjoined"]?.count ?? 0
+      for item in body["results"]! + (body["unjoined"] ?? []) { #expect((item["text"] as? String)?.utf16.count ?? 0 <= 8 * PromptCheck.maxText) }
+    }
+    #expect(reported.agents == PromptWatchService.maxChecks && reported.launches == PromptWatchService.maxChecks)
+    // Words of more code units than the server takes are cut to what it takes, whole characters only.
+    let family = String(repeating: "👨‍👩‍👧‍👦", count: PromptCheck.maxText)
+    let cut = PromptWatchService.bounded(family)
+    #expect(cut.utf16.count <= 8 * PromptCheck.maxText && cut.utf16.count > 8 * PromptCheck.maxText - 11 && family.hasPrefix(cut))
   }
 
   @Test func aResultIsDatedWhenItsReadBeganNotWhenItEnded() async throws {

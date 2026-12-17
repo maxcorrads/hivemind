@@ -6,8 +6,8 @@ import Foundation
 // what it found (`PUT /api/launcher/prompts`). Both requests are signed like the rest of the launcher channel. The
 // server decides whom to check, and how often; the broker reads any session at most once a minute whatever it asks.
 // The same round reads the sessions no agent has joined from that the server names apart (`unjoined`, "Not joined",
-// docs/needs-you.md#not-joined) with TerminalBroker.checkLaunch, and reports them apart; a server that names none (an
-// older one) gets no such report, so its body stays one it takes.
+// docs/needs-you.md#not-joined) with TerminalBroker.checkLaunch, once the agents' results are posted, for a bounded time,
+// and posts them apart; a server that names none (an older one) gets no such post, so every body stays one it takes.
 
 /// One agent the server wants checked, with its session (src/shared/needs-you.ts PromptCheck).
 public struct PromptCheckTarget: Codable, Equatable, Sendable {
@@ -104,8 +104,10 @@ public final class PromptWatchService {
   /// A new server: it is verified again before it is asked anything.
   public func serverChanged() { verified = nil }
 
-  /// One round: the server's list, a check of each (one at a time), and the results back. Exposed for fake HTTP tests;
-  /// the loop uses the same path.
+  /// One round: the server's list, a check of each agent (one at a time) and its results back, then a check of each
+  /// session no agent has joined from, for at most `maxLaunchSeconds`, and their results back apart: a slow host's
+  /// launches never hold the agents' results back, and one post that fails loses only its own. Each post stays under
+  /// `maxBody` encoded bytes, split as it needs. Exposed for fake HTTP tests; the loop uses the same path.
   public func roundOnce() async throws {
     guard let current = server() else { return }
     if verified != current {
@@ -127,28 +129,83 @@ public final class PromptWatchService {
       var text: String?
       if case .prompt(let words, _) = outcome { text = words }
       reports.append(PromptCheckReport(agentId: target.agentId, session: target.session, state: outcome.state, rule: outcome.rule,
-                                       text: text, at: began))
+                                       text: text.map(Self.bounded), at: began))
     }
+    struct Results: Encodable { let results: [PromptCheckReport] }
+    try await post(Self.batches(reports) { Results(results: $0) }, to: current)
     // The sessions no agent has joined from: only when the server names them (it takes their results then), and only with
-    // the broker's launch check.
+    // the broker's launch check. A server that names none (an older one) gets no such post.
+    guard let checkLaunch else { return }
     var launches: [UnjoinedCheckReport] = []
-    if let checkLaunch {
-      for target in (asked.unjoined ?? []).prefix(Self.maxChecks) {
-        try Task.checkCancellation()
-        guard let session = Self.session(target.session) else { continue }
-        let began = Int64((now().timeIntervalSince1970 * 1000).rounded(.down))
-        guard let outcome = await checkLaunch(session, BrokerSessionExpectation(host: target.session.host, createdAt: target.session.createdAt))
-        else { return }
-        if case .unknown("check.rate-limited") = outcome { continue }
-        launches.append(UnjoinedCheckReport(session: target.session, state: outcome.state, rule: outcome.rule, text: outcome.text, at: began))
-      }
+    let started = now()
+    for target in (asked.unjoined ?? []).prefix(Self.maxChecks) {
+      try Task.checkCancellation()
+      // The rest wait for the next round: the server asks for the never read, then the least recently read, first.
+      guard now().timeIntervalSince(started) < Self.maxLaunchSeconds else { break }
+      guard let session = Self.session(target.session) else { continue }
+      let began = Int64((now().timeIntervalSince1970 * 1000).rounded(.down))
+      guard let outcome = await checkLaunch(session, BrokerSessionExpectation(host: target.session.host, createdAt: target.session.createdAt))
+      else { break }
+      if case .unknown("check.rate-limited") = outcome { continue }
+      launches.append(UnjoinedCheckReport(session: target.session, state: outcome.state, rule: outcome.rule,
+                                          text: outcome.text.map(Self.bounded), at: began))
     }
-    guard !reports.isEmpty || !launches.isEmpty, server() == current else { return }
-    struct Body: Encodable { let results: [PromptCheckReport]; let unjoined: [UnjoinedCheckReport]? }
-    let body = Body(results: reports, unjoined: launches.isEmpty ? nil : launches)
-    let (posted, _) = try await http.signed(current, method: "PUT", path: Self.resultsPath,
-                                            body: try JSONEncoder().encode(body), timeout: 10, now: now())
-    guard posted == 200 else { throw BrokerFiles.Failure("prompt results HTTP \(posted)") }
+    struct Launches: Encodable { let results: [PromptCheckReport]; let unjoined: [UnjoinedCheckReport] }
+    try await post(Self.batches(launches) { Launches(results: [], unjoined: $0) }, to: current)
+  }
+
+  /// The most encoded bytes one post of results carries: under the server's 128 KiB (src/server/launcher-channel.ts).
+  nonisolated public static let maxBody = 120 * 1024
+  /// How long one round reads sessions no agent has joined from, at most: a host that answers slowly holds no round long.
+  nonisolated public static let maxLaunchSeconds: TimeInterval = 45
+
+  /// The most UTF-16 code units of a report's words the server takes (src/shared/needs-you.ts, 8 × PROMPT_TEXT_MAX): the
+  /// broker bounds them in characters, which may each be several.
+  nonisolated static let maxTextUnits = 8 * PromptCheck.maxText
+
+  /// `text`, cut to what the server takes.
+  nonisolated static func bounded(_ text: String) -> String {
+    guard text.utf16.count > maxTextUnits else { return text }
+    var kept = ""
+    var units = 0
+    for character in text {
+      let size = String(character).utf16.count
+      guard units + size <= maxTextUnits else { break }
+      kept.append(character)
+      units += size
+    }
+    return kept
+  }
+
+  /// `items` as the encoded bodies of posts, in order, each under `maxBody` bytes: as many items to a body as fit.
+  nonisolated static func batches<Item: Encodable, Body: Encodable>(_ items: [Item], body: ([Item]) -> Body) throws -> [Data] {
+    guard !items.isEmpty else { return [] }
+    let encoder = JSONEncoder()
+    let overhead = try encoder.encode(body([])).count
+    var bodies: [Data] = []
+    var batch: [Item] = []
+    var size = overhead
+    for item in items {
+      let length = try encoder.encode(item).count + 1
+      if !batch.isEmpty, size + length > maxBody {
+        bodies.append(try encoder.encode(body(batch)))
+        batch = []
+        size = overhead
+      }
+      batch.append(item)
+      size += length
+    }
+    bodies.append(try encoder.encode(body(batch)))
+    return bodies
+  }
+
+  /// Posts each body to the server that asked, while it is still the current one.
+  private func post(_ bodies: [Data], to current: LauncherService.Server) async throws {
+    for body in bodies {
+      guard server() == current else { return }
+      let (posted, _) = try await http.signed(current, method: "PUT", path: Self.resultsPath, body: body, timeout: 10, now: now())
+      guard posted == 200 else { throw BrokerFiles.Failure("prompt results HTTP \(posted)") }
+    }
   }
 
   /// A session the server named, when its name and host are well formed.

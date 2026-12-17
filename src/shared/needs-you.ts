@@ -164,6 +164,13 @@ export type NeedsYouUnjoined = {
 export type UnjoinedReason = { state: "login" | "prompt"; text: string } | { state: "exited"; text: null };
 /** A session no agent has joined from is listed once it is this old. */
 export const UNJOINED_AFTER_MS = 5 * MINUTE_MS;
+/**
+ * The item kinds added since pages were first served (Not joined, #536): `GET /api/ui/needs-you` lists them only to a
+ * page that names them in NEEDS_YOU_KINDS_HEADER (a comma list). A page opened before the upgrade runs the old bundle,
+ * which takes a kind it does not know for a disconnected agent's and throws on it: it gets the view without them.
+ */
+export const NEEDS_YOU_NEWER_KINDS = ["unjoined"] as const;
+export const NEEDS_YOU_KINDS_HEADER = "x-hivemind-needs-you-kinds";
 export type NeedsYouItem = NeedsYouBlocked | NeedsYouQuestion | NeedsYouDisconnected | NeedsYouStalled | NeedsYouPrompt | NeedsYouUnjoined;
 
 /** Where a prompt's words come from: Claude Code's hook through the MCP process, or the broker's read of the screen. */
@@ -183,13 +190,26 @@ export const PROMPT_TEXT_LINES = 12;
 export const PROMPT_TEXT_MAX = 1000;
 
 /**
+ * A key or ticket a screen may show, as the broker's redaction knows them (macos ScreenRedaction.keys): Hivemind's
+ * session keys (`hm_`) and launch tickets (`hmc_`), and the common API keys and tokens. One a dialog wrapped at the
+ * screen's edge goes on at the start of the next line: that part, when it holds a digit, goes too.
+ */
+const SCREEN_KEY = /\b(?:hmc?_|sk-|ghp_|gho_|github_pat_|xox[abp]-|AKIA)[A-Za-z0-9_-]{6,}(?:\n(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]+)?/g;
+
+/** `text` with every key or ticket it shows (SCREEN_KEY) written `[key]`. */
+export function redactKeys(text: string): string {
+  return text.replace(SCREEN_KEY, "[key]");
+}
+
+/**
  * A prompt's words as Needs you keeps them: plain text, control and format characters dropped, each line trimmed with
- * its runs of spaces made one, empty lines dropped, at most PROMPT_TEXT_LINES lines and PROMPT_TEXT_MAX code points.
+ * its runs of spaces made one, empty lines dropped, every key or ticket written `[key]` (redactKeys: a launch's screen
+ * shows its ticket before the launch joins), at most PROMPT_TEXT_LINES lines and PROMPT_TEXT_MAX code points.
  */
 export function promptWords(text: string): string {
-  const lines = text.replace(/\r\n?/g, "\n").split(/[\n\u2028\u2029]/)
+  const lines = redactKeys(text.replace(/\r\n?/g, "\n").split(/[\n\u2028\u2029]/)
     .map(line => line.replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, " ").replace(/\s+/g, " ").trim())
-    .filter(Boolean).slice(0, PROMPT_TEXT_LINES);
+    .filter(Boolean).join("\n")).split("\n").slice(0, PROMPT_TEXT_LINES);
   const points = Array.from(lines.join("\n"));
   return points.length > PROMPT_TEXT_MAX ? `${points.slice(0, PROMPT_TEXT_MAX - 1).join("").trimEnd()}…` : points.join("");
 }

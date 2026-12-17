@@ -123,6 +123,18 @@ public struct ScreenRedaction: Sendable {
     (#"\b(?:hmc?_|sk-|ghp_|gho_|github_pat_|xox[abp]-|AKIA)[A-Za-z0-9_-]{6,}"#, "[key]"),
   ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
 
+  /// A key or ticket a screen may show: Hivemind's session keys (`hm_`) and launch tickets (`hmc_`), and the common API
+  /// keys and tokens. One a dialog wrapped at the screen's edge goes on at the start of the next line: that part, when it
+  /// holds a digit, goes too. The server redacts the same (src/shared/needs-you.ts redactKeys).
+  nonisolated static let key = try! NSRegularExpression(
+    pattern: #"\b(?:hmc?_|sk-|ghp_|gho_|github_pat_|xox[abp]-|AKIA)[A-Za-z0-9_-]{6,}(?:\n(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]+)?"#)
+
+  /// `text` with every key or ticket it shows written `[key]`: what a prompt or launch check reports of a screen
+  /// (BrokerPromptCheck), where a launch's dialog may show the ticket it joins with before it is used.
+  nonisolated public static func keys(_ text: String) -> String {
+    key.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "[key]")
+  }
+
   /// Every run of letters and digits that is a name to hide, or a word outside the vocabulary, masked; numbers of
   /// up to 3 digits (an option, a percentage) kept, longer ones zeroed.
   func mask(_ text: String) -> String {

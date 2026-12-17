@@ -74,3 +74,14 @@ test("login rules are read for a launch that has not joined only: they decide no
   for (const rule of login) assert.ok(rule.texts.every(text => !data.words.some(other => other.kind !== "login" &&
     other.texts.some(word => word.includes(text) || text.includes(word)))), `${rule.id} shares no words with a prompt, a turn or a footer`);
 });
+
+test("login rules are whole phrases of a login problem: a login that works, a command's name or a common word is none", () => {
+  const texts = patterns().words.filter(rule => rule.kind === "login").flatMap(rule => rule.texts);
+  // Words a shell's history or an agent's output shows that say nothing wrong (the shell fixture holds them too).
+  for (const line of ["user@host project % codex login status", "Logged in using ChatGPT", "user@host project % cursor-agent login",
+    "--verbose   to log information about each request", "Logged in as user@example.com", "Run codex login to switch accounts"]) {
+    assert.ok(!texts.some(text => line.toLowerCase().includes(text)), line);
+  }
+  const shell = fixtures().find(([name]) => name === "shell-login-status.json")?.[1];
+  assert.ok(shell && shell.expect.login === undefined, "a fixture that says so");
+});

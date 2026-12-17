@@ -103,7 +103,8 @@ struct ScreenFixtureTests {
     #expect(redaction.redact("mail jane.doe@example.org now") == "xxxx xxxx@xxxxxxx.xxx now")
     #expect(redaction.redact("open https://git.internal.example/acme/pull/7") == "open xxxxx://xxxxxxx.xxx")
     #expect(redaction.redact("session 0199a213-81c0-7800-8aa1-bbab2a035a53") == "session 00000000-0000-0000-0000-000000000000")
-    #expect(redaction.redact("token hm_0123456789abcdef0123") == "xxxxx [xxx]")
+    // "key" is a word of the patterns (Cursor's "press any key to log in"): the mark stays as the checks report it.
+    #expect(redaction.redact("token hm_0123456789abcdef0123") == "xxxxx [key]")
     #expect(redaction.redact("commit 3f9a1c2e4b5d6a7f8e9d") == "xxxxxx 0x0x0x0x0x0x0x0x0x0x")
     #expect(redaction.redact("on Build Mac and work-mini.local") == "on Xxxxx Xxx and xxxx-xxxx.xxxxx")
     #expect(redaction.redact("  100% context left · 12345 tokens") == "  100% context left · 00000 tokens")

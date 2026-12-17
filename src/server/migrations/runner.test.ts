@@ -151,14 +151,16 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules", "channel_mutes",
     "authorization_rule_reads", "needs_you_episodes", "needs_you_wake_ups",
     "ui_usage", "ui_usage_policy", "job_seen", "job_task_status", "pull_request_watches", "pull_request_events", ...searchIndex];
-  type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
+  type AgentRow = { id: string; role: string; token_hash: string; last_seen_at: number; removed_at?: number | null;
+    terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
-  // template_statistics the template a reserved worker recorded (none).
+  // template_statistics the template a reserved worker recorded (none); agent_joined_at takes a brain's or a worker's
+  // last contact for its last join.
   assert.deepEqual(afterAgents.map(({ token_hash: _t, ...row }) => row),
     beforeAgents.map(({ token_hash: _t, ...row }) => ({ ...row, removed_at: null, terminal_session: null, pending_until: null,
       claim_hash: null, template_id: null, archived_at: null, reserved_by_brain_id: null,
-      template_snapshot: null, resumed_launch: null })),
+      template_snapshot: null, resumed_launch: null, joined_at: row.role === "human" ? null : row.last_seen_at })),
     "every agent is kept, none removed, reserved or labelled with a terminal session");
   // drop_task_pause_and_dependencies drops the removed dependencies from each task's contract; its events keep them.
   const withoutDependencies = (snapshot: unknown) => {
@@ -504,8 +506,8 @@ test("template_statistics adds the worker's recorded template and the indexes st
     [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({ ...row }))]));
   // The hive one step before: the same rows, without the column and the indexes.
   const before = inspect(file, db => {
-    db.exec(`DROP INDEX idx_agents_template; DROP INDEX idx_task_events_assignee; ALTER TABLE agents DROP COLUMN resumed_launch;
-      ALTER TABLE agents DROP COLUMN template_snapshot; PRAGMA user_version = ${version - 1};`);
+    db.exec(`DROP INDEX idx_agents_template; DROP INDEX idx_task_events_assignee; ALTER TABLE agents DROP COLUMN joined_at;
+      ALTER TABLE agents DROP COLUMN resumed_launch; ALTER TABLE agents DROP COLUMN template_snapshot; PRAGMA user_version = ${version - 1};`);
     return rows(db);
   });
   assert.equal(before.task_events!.length, 1);
@@ -514,7 +516,9 @@ test("template_statistics adds the worker's recorded template and the indexes st
   assert.deepEqual(schemaOf(upgraded.db), JSON.parse(fixture("main-schema.json")));
   // Workers reserved before keep their rows, and record no template: statistics show them with the current settings.
   const after = inspect(file, rows);
-  assert.deepEqual(after.agents, before.agents!.map(row => ({ ...row, template_snapshot: null, resumed_launch: null })));
+  assert.deepEqual(after.agents, before.agents!.map(row => ({ ...row, template_snapshot: null, resumed_launch: null,
+    // agent_joined_at: a joined brain's last contact; a worker still reserved never joined.
+    joined_at: row.role !== "human" && row.pending_until === null ? row.last_seen_at : null })));
   assert.deepEqual([after.task_events, after.launch_requests], [before.task_events, before.launch_requests]);
   // A template's workers, and the tasks given to them, are searched, not scanned.
   const plans = inspect(file, db => [
@@ -1047,4 +1051,27 @@ test("a real SQLite failure inside a legacy step rolls back its data changes; a 
   assert.equal(upgraded.identity.getAgent(brain.id).projectId, upgraded.projects.listProjects()[0]!.id);
   assert.equal(upgraded.db.prepare("SELECT 1 FROM sqlite_master WHERE name LIKE 'bot\\_%' ESCAPE '\\'").get(), undefined);
   assert.equal(hasRow(upgraded, "sqlite_master", { name: "threads" }), false);
+});
+
+test("agent_joined_at records when each brain and worker last joined: its last contact, none for a reserved worker or Human", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "agent_joined_at")!.version;
+  inspect(file, db => {
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO agents(id, name, role, seniority, token_hash, last_seen_at, created_at) VALUES ('w', 'Worker', 'worker', 'mid', 'x', 5, 1);
+      INSERT INTO agents(id, name, role, seniority, token_hash, last_seen_at, created_at, pending_until) VALUES ('r', 'Reserved', 'worker', 'mid', 'y', 7, 1, 9)`);
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["agent_joined_at"]);
+    const joined: Record<string, number | null> = { w: 5, r: null };
+    assert.deepEqual(rowsOf(db), { ...before, agents: before.agents!.map(row => ({ ...(row as object),
+      joined_at: joined[(row as { id: string }).id] ?? null })) }, "no other table changes");
+    rerunMigration(db, "agent_joined_at");
+  });
+  const hive = open(t, file);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  // From now on every join writes it, whatever the heartbeat's throttle leaves of the last contact.
+  const project = hive.projects.createProject(hive.identity.getAgent("human"), { name: "Alpha", slug: "alpha", worktree: path.dirname(file) });
+  const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
+  assert.equal(hive.identity.joinTimes().get(brain.id), brain.lastSeenAt);
+  assert.equal(hive.identity.joinTimes().has("r"), false);
 });

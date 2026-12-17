@@ -8,7 +8,9 @@ import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { Agent, AgentTrafficView, AttachmentMeta, Channel, Message, Project, SearchHit, InboxStatus } from "../src/shared/types.ts";
 import type { ActivityPage, ActivityReason, MentionPage, ReadSnapshot } from "../src/shared/read-state.ts";
 import type { OpenQuestionsPage, QuestionChoice } from "../src/shared/questions.ts";
-import type { NeedsYouSettings, NeedsYouSettingsInput, NeedsYouSummary, NeedsYouView } from "../src/shared/needs-you.ts";
+import {
+  NEEDS_YOU_KINDS_HEADER, NEEDS_YOU_NEWER_KINDS, type NeedsYouSettings, type NeedsYouSettingsInput, type NeedsYouSummary, type NeedsYouView,
+} from "../src/shared/needs-you.ts";
 import type { SupervisionView, WakeUpOutcome } from "../src/shared/supervision.ts";
 import type { JobSeenInput, JobStatus } from "../src/shared/job-status.ts";
 import { resolveUploadMime } from "../src/shared/mime.ts";
@@ -311,7 +313,9 @@ export const api = {
         ...(options.channelId ? { channelId: options.channelId } : {}) }),
     }),
   /** What waits for Human, per project, with what runs there (docs/needs-you.md). */
-  needsYou: (signal?: AbortSignal) => req<NeedsYouView>("/api/ui/needs-you", { signal }),
+  needsYou: (signal?: AbortSignal) => req<NeedsYouView>("/api/ui/needs-you",
+    // The newer item kinds this page shows: a page opened before an upgrade gets none it cannot show (src/server/open-pages.ts).
+    { signal, headers: { [NEEDS_YOU_KINDS_HEADER]: NEEDS_YOU_NEWER_KINDS.join(",") } }),
   setNeedsYouSettings: (settings: NeedsYouSettingsInput) =>
     req<{ settings: NeedsYouSettings }>("/api/ui/needs-you/settings", { method: "PUT", body: JSON.stringify(settings) }),
   /** Records what one click of Wake up, made `at`, came to, for supervision statistics (docs/supervision.md). */

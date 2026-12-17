@@ -231,8 +231,13 @@ export type TerminalMessage =
   | { type: "terminal-launch"; id?: string; launches: TerminalSessionLaunch[]; openInTerminal: boolean }
   /** Open a Terminal.app window attached to a running session (the Mac only). */
   | { type: "terminal-open"; session: string }
-  /** Answered with terminal-attached, then terminal-output until terminal-exit. */
-  | { type: "terminal-attach"; id?: string; session: string; cols: number; rows: number }
+  /**
+   * Answered with terminal-attached, then terminal-output until terminal-exit. With `expect`, only exactly that session
+   * (its host, null for this Mac, and its creation time): one that ended or was made again under its name is refused
+   * with no-such-session, nothing attached.
+   */
+  | { type: "terminal-attach"; id?: string; session: string; cols: number; rows: number;
+    expect?: { host: string | null; createdAt: number } }
   /** `data` is base64, 1–64 KiB decoded (encodeTerminalInput splits a paste). */
   | { type: "terminal-input"; stream: number; data: string }
   | { type: "terminal-resize"; stream: number; cols: number; rows: number }
