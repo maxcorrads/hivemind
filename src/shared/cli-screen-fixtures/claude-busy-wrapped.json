@@ -1,0 +1,20 @@
+{
+  "expect": {
+    "readiness": "busy",
+    "rule": "busy.interrupt"
+  },
+  "fixture": 1,
+  "note": "Claude Code runs a turn, its status longer than the pane is wide: its words wrapped between \"esc to\" and \"interrupt\", the input box and its footer below as when it waits.",
+  "patterns": 3,
+  "screen": [
+    "⏺ Running the tests.",
+    "",
+    "✻ Cogitating… (12m 41s · ↓ 112.3k tokens · thought for 2m 10s · esc to",
+    "  interrupt · ctrl+t to hide todos)",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "  ? for shortcuts"
+  ]
+}

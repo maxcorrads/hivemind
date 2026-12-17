@@ -26,6 +26,12 @@ export const ACTIVITY_STALL_MS = 2 * MCP_HEARTBEAT_MS;
  * letting the turn end): it is not working, so its mail need not wait the full ACTIVITY_STALL_MS (docs/needs-you.md).
  */
 export const ACTIVITY_TURN_END_STALL_MS = 60_000;
+/**
+ * The broker's reads of an agent's CLI waiting at its composer make one run only while each comes within this of the
+ * last (it reads a quiet agent's pane every 2 minutes, later when many are due): past it, what the screen showed in
+ * between was not seen, and the run starts again (docs/needs-you.md#screen-patterns).
+ */
+export const ACTIVITY_SCREEN_IDLE_GAP_MS = 5 * 60_000;
 /** A past action cannot certify continued work forever when no wait is observed. */
 export const ACTIVITY_ACTION_GRACE_MS = PRESENCE_IDLE_MS;
 

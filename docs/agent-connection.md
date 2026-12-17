@@ -322,10 +322,13 @@ session's.
 request refused as a policy risk, a usage limit, a lost connection, a model it cannot use) or that is interrupted (Esc)
 runs none, and Codex waits at its composer all the same. Hivemind Server.app's broker then finds it: it reads the pane
 of an agent that looks busy but has done nothing Hivemind saw for 3 minutes ([Waiting at its
-terminal](needs-you.md#waiting-at-its-terminal)), and a read of the CLI waiting at its composer is that turn's end, as
-a report is, from the time of the read; a later read of a running turn takes it back. Such an agent is listed within
-about 5 minutes of the turn's end (the read comes 3 minutes after its last request at the soonest, then every 2), not a
-minute. This works for any CLI the broker reads, and also covers a turn whose report was lost.
+terminal](needs-you.md#waiting-at-its-terminal)), and two reads of the CLI waiting at its composer, a minute apart or
+more and the second a minute after the mail, with no other read between them, are that turn's end, as a report is
+([A read is also news of the agent's turn](needs-you.md#waiting-at-its-terminal)): one read is no proof, since someone may
+start a turn in the session right after it. Such an agent is listed within about 5 minutes of its last request (its
+pane is read 3 minutes after it at the soonest, then every 2: the second read of its composer lists it), not a minute.
+A read of a running turn never takes a turn's end back, reported or read: only the agent's progress does. This works
+for any CLI the broker reads, and also covers a turn whose report was lost.
 Without either (a Codex home whose `[mcp_servers.hivemind]` does not forward `HIVEMIND_TMUX_SESSION`, in a session the
 broker does not list or cannot read), today's detection stays: stalled five minutes after the mail or the agent's last
 request.

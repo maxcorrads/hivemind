@@ -129,9 +129,13 @@ struct ScreenReader: Sendable {
     if lines[..<from].contains(where: isMenuOption) {
       return ready == nil ? WakeDecision(.prompt, rule: "menu.pointer-number") : WakeDecision(.unknown, rule: "menu.above-composer")
     }
-    for line in lines {
+    // A running turn's status, also when the pane's width broke its words onto the next line (a TUI's word wrap, or
+    // the terminal's own): a line is read with the next one after it too.
+    for (index, line) in lines.enumerated() {
       let lower = line.lowercased()
-      if let busy = busyWords.first(where: { $0.matches(lower) }) { return WakeDecision(.busy, rule: busy.id) }
+      let next = index + 1 < lines.count ? lines[index + 1].trimmingCharacters(in: .whitespaces).lowercased() : ""
+      let read = next.isEmpty ? [lower] : [lower, lower + " " + next, lower + next]
+      if let busy = busyWords.first(where: { words in read.contains(where: words.matches) }) { return WakeDecision(.busy, rule: busy.id) }
     }
     guard composer != nil else { return WakeDecision(.unknown, rule: "composer.none") }
     return ready.map { WakeDecision(.ready, rule: $0) } ?? WakeDecision(.unknown, rule: "composer.unrecognized")
@@ -299,9 +303,9 @@ public enum WakeMarker {
 
 extension TmuxCommand {
   /// What `pane`'s first line of `wakeInspect` reads: the pane, its session, whether it runs, whether it is scrolled back
-  /// (copy mode), and the command in front of it.
+  /// (copy mode), its size (columns, rows), and the command in front of it.
   nonisolated static let wakeHeader =
-    "#{pane_id}|#{session_name}|#{session_created}|#{pane_dead}|#{pane_in_mode}|#{pane_current_command}"
+    "#{pane_id}|#{session_name}|#{session_created}|#{pane_dead}|#{pane_in_mode}|#{pane_width}|#{pane_height}|#{pane_current_command}"
 
   /// Wake up's first step: the active pane of the session's current window, with the session it belongs to.
   public func wakePane(_ name: SessionName) -> [String] {
@@ -420,7 +424,8 @@ struct PaneReader {
   let place: String
   let run: @MainActor ([String]) async -> TmuxResult?
 
-  enum Inspection { case screen(String), refused(WakeRefusal) }
+  /// The pane's visible screen, with its size; or why it was not read.
+  enum Inspection { case screen(String, PaneSize), refused(WakeRefusal) }
 
   /// The session's active pane, by name once: every later step names only its id.
   func target() async -> Result<WakeTarget, WakeRefusal> {
@@ -443,7 +448,7 @@ struct PaneReader {
     }
     if header.inMode { return .refused(.scrolled) }
     if Self.shells.contains(header.command.trimmingCharacters(in: CharacterSet(charactersIn: "-"))) { return .refused(.shell) }
-    return .screen(lines.count > 1 ? String(lines[1]) : "")
+    return .screen(lines.count > 1 ? String(lines[1]) : "", PaneSize(columns: header.columns, rows: header.rows))
   }
 
   /// One line of TmuxCommand.wakeHeader.
@@ -453,19 +458,29 @@ struct PaneReader {
     let createdSeconds: Int64
     let dead: Bool
     let inMode: Bool
+    let columns: Int
+    let rows: Int
     let command: String
 
     init?(_ line: String) {
-      let fields = line.split(separator: "|", maxSplits: 5, omittingEmptySubsequences: false).map(String.init)
-      guard fields.count == 6, let created = Int64(fields[2]) else { return nil }
+      let fields = line.split(separator: "|", maxSplits: 7, omittingEmptySubsequences: false).map(String.init)
+      guard fields.count == 8, let created = Int64(fields[2]), let columns = Int(fields[5]), let rows = Int(fields[6]) else { return nil }
       pane = fields[0]
       session = fields[1]
       createdSeconds = created
       dead = fields[3] != "0"
       inMode = fields[4] != "0"
-      command = fields[5].trimmingCharacters(in: .whitespaces)
+      self.columns = columns
+      self.rows = rows
+      command = fields[7].trimmingCharacters(in: .whitespaces)
     }
   }
+}
+
+/// A pane's size as tmux reports it: what it shows of a CLI's screen.
+struct PaneSize: Equatable, Sendable {
+  let columns: Int
+  let rows: Int
 }
 
 /// One wake, step by step, against one tmux (this Mac's or a host's).
@@ -502,7 +517,7 @@ struct WakeProcedure {
     // 2. Ready for the line?
     switch await reader.inspect(target) {
     case .refused(let why): return .refused(why)
-    case .screen(let screen):
+    case .screen(let screen, _):
       let decision = WakeScreen.decide(screen)
       log("[broker] wake-up of \(session): the screen reads \(decision.readiness.rawValue) (rule \(decision.rule), " +
           "patterns v\(CLIScreenPatterns.current.version))")
@@ -522,7 +537,7 @@ struct WakeProcedure {
     }
     // 4. The composer holds the line, and nothing asks anything: only then Return.
     await pause()
-    guard case .screen(let screen) = await reader.inspect(target) else { return .woken(.notSent) }
+    guard case .screen(let screen, _) = await reader.inspect(target) else { return .woken(.notSent) }
     let decision = WakeScreen.decide(screen)
     guard decision.readiness == .ready, WakeScreen.holds(wake.text, in: screen) else {
       log("[broker] wake-up of \(session): Return held back, the screen reads \(decision.readiness.rawValue) (rule \(decision.rule))" +

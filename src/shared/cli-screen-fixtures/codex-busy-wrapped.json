@@ -1,0 +1,17 @@
+{
+  "expect": {
+    "readiness": "busy",
+    "rule": "busy.interrupt"
+  },
+  "fixture": 1,
+  "note": "Codex runs a turn in a pane narrower than its status line, the line broken in the middle of a word, its composer and cut footer below as when it waits.",
+  "patterns": 3,
+  "screen": [
+    "• Working (1m 05s • esc to inter",
+    "rupt)",
+    "",
+    "› Ask Codex to do anything",
+    "",
+    "  98% context left · ? for shor"
+  ]
+}

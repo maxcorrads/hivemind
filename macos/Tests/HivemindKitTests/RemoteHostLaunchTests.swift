@@ -46,9 +46,9 @@ private let fakeTmuxScript = #"""
         %*) line=$(head -n 1 "$state/sessions" 2>/dev/null) ;;
         *) n=${t%:}; line=$(grep "^$n|" "$state/sessions" 2>/dev/null) ;;
       esac
-      [ -n "$line" ] || { echo "|||||"; exit 0; }
+      [ -n "$line" ] || { echo "|||||||"; exit 0; }
       name=${line%%|*}; rest=${line#*|}; created=${rest%%|*}
-      printf '%%1|%s|%s|0|0|codex\n' "$name" "$created"
+      printf '%%1|%s|%s|0|0|80|24|codex\n' "$name" "$created"
       case " $* " in
         *" capture-pane "*)
           if [ -f "$state/screen" ]; then cat "$state/screen"; else

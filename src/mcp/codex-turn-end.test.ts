@@ -11,7 +11,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { ACTIVITY_STALL_MS, ACTIVITY_TURN_END_STALL_MS } from "../shared/agent-activity.ts";
 import { REMOTE_SUPPORT_FOLDER } from "../shared/hosts.ts";
 import { buildLaunchCommand, type LaunchContext } from "../shared/launch-prompt.ts";
-import { DEFAULT_STALLED_AFTER_MS, PROMPT_CHECK_QUIET_MS } from "../shared/needs-you.ts";
+import { DEFAULT_STALLED_AFTER_MS, PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_QUIET_MS } from "../shared/needs-you.ts";
 import { packageVersion } from "../shared/package-root.ts";
 import { Hive } from "../server/hive.ts";
 import { INSTANCE_SECRET_ENV } from "../server/instance-proof.ts";
@@ -24,14 +24,16 @@ import { codexOwnNotify } from "./session-hooks.ts";
 // A Codex agent that ends its turn without calling wait is listed in Needs you about a minute later (#534), end to end:
 // a real server over HTTP, real MCP processes joined in Hivemind tmux sessions, the `notify` a Codex launch passes run
 // as Codex runs it (on this Mac, and on a host, through the remote runtime's layout under the host's home), and the
-// broker's read of the agent's pane over the signed launcher channel, for a turn that ended in an error, after which
+// broker's reads of the agent's pane over the signed launcher channel, for a turn that ended in an error, after which
 // Codex runs no notify.
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SECRET = randomBytes(32);
+/** The wall clock: the launcher channel's signatures are dated by it, whatever clock the test gives the hive. */
+const wallClock = Date.now;
 
 test("a Codex turn's end reaches Needs you: reported by the launch's notify, or read on the pane when Codex ran none",
-  { timeout: 90_000 }, async () => {
+  { timeout: 90_000 }, async t => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "hive-codex-turn-end-"));
     const codexHome = path.join(dir, "codex-home");
     mkdirSync(codexHome, { recursive: true });
@@ -113,11 +115,12 @@ test("a Codex turn's end reaches Needs you: reported by the launch's notify, or 
       }
 
       // A turn that ends in an error (a refused request, a usage limit): Codex runs no notify. The broker reads the pane
-      // of an agent quiet for three minutes; it finds Codex at its composer.
+      // of an agent quiet for three minutes, then every two; it finds Codex at its composer. From here the server's
+      // clock is the test's, so the reads come minutes apart.
       const failed = await launch("error", local, dir);
       const createdAt = Date.now() - 60_000;
       const signed = async (method: string, target: string, body: unknown) => {
-        const raw = JSON.stringify(body), at = String(Math.floor(Date.now() / 1000)), nonce = randomBytes(32).toString("hex");
+        const raw = JSON.stringify(body), at = String(Math.floor(wallClock() / 1000)), nonce = randomBytes(32).toString("hex");
         const response = await fetch(`${url}${target}`, { method, body: raw, headers: { "content-type": "application/json",
           "x-hivemind-timestamp": at, "x-hivemind-nonce": nonce,
           "x-hivemind-signature": launcherSignature(SECRET, method, target, at, nonce, Buffer.from(raw)) } });
@@ -126,15 +129,28 @@ test("a Codex turn's end reaches Needs you: reported by the launch's notify, or 
       await signed("PUT", "/api/launcher/sessions", { sessions: [{ name: failed.session, project: "acme", agent: failed.agent.name,
         createdAt }] });
       mail(failed.agent.name);
-      assert.ok(hive.needsYou.promptChecks(Date.now() + PROMPT_CHECK_QUIET_MS).checks.some(check => check.agentId === failed.agent.id),
+      const begun = Date.now();
+      t.mock.timers.enable({ apis: ["Date"], now: begun });
+      /** The broker's read at `at`, after the agents' heartbeats then (which keep them online). */
+      const read = async (rule: string, at: number) => {
+        t.mock.timers.setTime(at);
+        hive.identity.touch(failed.agent.id);
+        await signed("PUT", "/api/launcher/prompts", { results: [{ agentId: failed.agent.id,
+          session: { name: failed.session, createdAt }, state: "clear", rule, at }] });
+      };
+      const first = begun + PROMPT_CHECK_QUIET_MS;
+      assert.ok(hive.needsYou.promptChecks(first).checks.some(check => check.agentId === failed.agent.id),
         "its pane is read once it has been quiet for three minutes");
-      const read = (rule: string) => signed("PUT", "/api/launcher/prompts", { results: [{ agentId: failed.agent.id,
-        session: { name: failed.session, createdAt }, state: "clear", rule, at: Date.now() }] });
       // A turn that runs is no end of one: the agent is busy in it.
-      await read("busy.interrupt");
-      assert.equal(listed(failed.agent.id, soon()), false, "busy in its turn: the threshold applies");
-      await read("footer.shortcuts");
-      assert.equal(listed(failed.agent.id, soon()), true, "at its composer: listed a minute after the read");
+      await read("busy.interrupt", first);
+      assert.equal(listed(failed.agent.id, first + ACTIVITY_TURN_END_STALL_MS), false, "busy in its turn: the threshold applies");
+      // At its composer: one read is no proof, the next one is.
+      await read("footer.shortcuts", first + PROMPT_CHECK_EVERY_MS);
+      assert.equal(listed(failed.agent.id, first + PROMPT_CHECK_EVERY_MS + ACTIVITY_TURN_END_STALL_MS), false, "one read");
+      const second = first + 2 * PROMPT_CHECK_EVERY_MS;
+      await read("footer.shortcuts", second);
+      assert.ok(second - begun < ACTIVITY_STALL_MS + DEFAULT_STALLED_AFTER_MS);
+      assert.equal(listed(failed.agent.id, second), true, "at its composer at two reads: listed at the second");
     } finally {
       for (const { client, transport } of clients) { await client.close(); await transport.close(); }
       await started.shutdown(); hive.db.close();

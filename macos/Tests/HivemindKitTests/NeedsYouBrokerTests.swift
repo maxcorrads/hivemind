@@ -426,7 +426,7 @@ struct NeedsYouWakeBrokerTests {
   @Test func aPaneSwitchOrASessionMadeAgainBetweenStepsGetsNoKeys() async throws {
     let (h, transport, connection, created) = await harness()
     // The session is made again under its name after it was listed: its pane is another, and its creation time too.
-    h.tmux.scripted["display-message"] = TmuxResult(status: 0, stdout: "%9|hm-acme-atlas|\(created / 1000 + 5)|0|0|codex\n")
+    h.tmux.scripted["display-message"] = TmuxResult(status: 0, stdout: "%9|hm-acme-atlas|\(created / 1000 + 5)|0|0|80|24|codex\n")
     await h.send(connection, .wake(session: atlas, try wake(createdAt: created, token: token(1))), id: "w1")
     #expect(errorCode(transport.events().first) == .noSuchSession)
     #expect(h.tmux.calls("set-buffer").isEmpty)

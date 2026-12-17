@@ -6,7 +6,7 @@ import {
   DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, doneOutcome, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT,
   NEEDS_YOU_AGENT_TASK_LIMIT, NEEDS_YOU_NOTICE_LIMIT, NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText,
   PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_LIMIT, PROMPT_CHECK_QUIET_MS, PROMPT_HOOK_CONFIRM_MS, promptCheckResultsSchema, promptWords,
-  screenTurn, sessionKey, type NeedsYouAgentTask, type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost,
+  idleComposer, sessionKey, type NeedsYouAgentTask, type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost,
   type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices, type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary,
   type NeedsYouView, type PromptCheck, type ReportedSession,
 } from "../../shared/needs-you.ts";
@@ -288,9 +288,11 @@ export class NeedsYouService {
   /**
    * How an episode this server listed left it (EPISODE_OUTCOMES), from the evidence now: its agent gone (offline,
    * archived, removed) or its host removed; still there under a threshold Human raised; or its problem over. A stall
-   * that ended and began again is another item (another `since`), so a stall with this one's start is the same. A
-   * stall is over only once its agent listened (a wait, its mail read): null while it only made other requests, which
-   * take it off Needs you as working, so that a Wake up is not credited with what the agent never did.
+   * that ended and began again is another item (another `since`), so a stall with this one's start is the same: it
+   * left for the threshold only while the threshold is what hides it (no finished turn lists it at once), and is not
+   * over otherwise (listed as a prompt meanwhile). A stall is over only once its agent listened (a wait, its mail read):
+   * null while it only made other requests, which take it off Needs you as working, so that a Wake up is not credited
+   * with what the agent never did.
    */
   private episodeOutcome(id: string, kind: EpisodeKind, computed: Computed): EpisodeOutcome | null {
     const [, owner = "", start = ""] = id.split(":");
@@ -299,7 +301,9 @@ export class NeedsYouService {
     if (!agent || agent.removedAt !== undefined || agent.archivedAt !== undefined || agent.pending) return "gone";
     if (kind === "stalled") {
       if (!agent.online) return "gone";
-      if (String(this.deps.activity.stall(agent, computed.at)?.since) === start) return "threshold";
+      const stall = this.deps.activity.stall(agent, computed.at);
+      if (stall && String(stall.since) === start)
+        return !stall.turnEnded && computed.at - stall.since < computed.settings.stalledAfterMs ? "threshold" : null;
       return this.deps.activity.listenedSince(agent, Number(start)) ? "resolved" : null;
     }
     // Disconnected: seen since (it reconnected), still silent but under the threshold now, or its session ended.
@@ -485,7 +489,8 @@ export class NeedsYouService {
    * matched as for a disconnected agent, but only one created before the agent last did anything (`quietSince`, with no
    * allowance for a host's clock: a doubt names no session). A session made since, under the same name or another, is
    * a replacement that never answered for the agent; it takes over only once the agent acts from it, which ends this
-   * stall. And a stall stays bound to the session it first named: should another match later, the card names none.
+   * stall. And a stall stays bound to the session it first named for as long as it lasts, hidden under a threshold
+   * meanwhile or not: should another match later, the card names none.
    */
   private stalled(live: Agent[], groups: Map<string, NeedsYouProject>, settings: NeedsYouSettings, at: number,
     match: SessionMatch | null, prompted: Set<string>, bound: Set<string>): void {
@@ -493,9 +498,11 @@ export class NeedsYouService {
       if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || !agent.projectId) continue;
       const group = groups.get(agent.projectId);
       const stall = group ? this.deps.activity.stall(agent, at) : null;
-      // A stall after a finished turn is no agent busy without calling a tool: it is listed at once.
-      if (!group || !stall || (!stall.turnEnded && at - stall.since < settings.stalledAfterMs)) continue;
+      if (!group || !stall) continue;
       const id = `stalled:${agent.id}:${stall.since}`;
+      // A stall after a finished turn is no agent busy without calling a tool: it is listed at once. One the threshold
+      // hides (not yet, or a threshold raised) keeps the session it was bound to.
+      if (!stall.turnEnded && at - stall.since < settings.stalledAfterMs) { bound.add(id); continue; }
       // An agent the broker saw waiting at a prompt is listed as such: that is why it does not listen, and Wake up would
       // refuse. The hook's word alone is the agent session's own, so it hides nothing.
       if (prompted.has(agent.id)) { bound.add(id); continue; }
@@ -575,9 +582,9 @@ export class NeedsYouService {
    * What the broker read on the panes it was asked about (`PUT /api/launcher/prompts`). A read counts only for the
    * session `checkedSession` gives now (its host, name and creation time): one of another session, made since, another
    * agent's, or another than the one a listed prompt is bound to, says nothing about this agent. Each read is dated
-   * when it began, at the latest now. A read of the CLI waiting at its composer is also the end of the agent's turn
-   * (`screenTurn`), which its CLI may not have reported (docs/agent-connection.md#codex-turn-ends). Refused whole when it
-   * does not validate.
+   * when it began, at the latest now. A read of the CLI waiting at its composer (`idleComposer`) is also news of the
+   * agent's turn, whose end its CLI may not have reported (docs/agent-connection.md#codex-turn-ends). Refused whole when
+   * it does not validate.
    */
   recordPromptChecks(raw: unknown, at = Date.now()): void {
     const { results } = validated(promptCheckResultsSchema, raw);
@@ -592,21 +599,27 @@ export class NeedsYouService {
         session.createdAt !== result.session.createdAt) continue;
       const text = result.state === "prompt" ? promptWords(result.text ?? "") : "";
       this.deps.activity.screenChecked(agent.id, result.state === "prompt" && !text ? "unknown" : result.state, text || undefined,
-        Math.min(result.at, at), sessionIdentity(session), screenTurn(result));
+        Math.min(result.at, at), sessionIdentity(session), idleComposer(result));
     }
     this.refresh(at);
   }
 
   /**
    * The session whose pane the prompt check reads for `agent`, and whose reads count: the agent's session (matched as a
-   * stalled agent's is), and, while a prompt of it is listed, only the session that item is bound to and the one the
-   * broker read it on. A session that took the name or the match meanwhile is never read in that one's place.
+   * stalled agent's is), and, while a stall or a prompt of it is listed, only the session that item is bound to (and for
+   * a prompt, the one the broker read it on). A session that took the name or the match meanwhile is never read in that
+   * one's place, so its screen never tells of the agent's turn either.
    */
   private checkedSession(agent: Agent, match: SessionMatch, at: number): ReportedSession | undefined {
     const session = agentSession(agent, match);
-    const prompt = session && this.deps.activity.prompt(agent, at);
-    if (!session || !prompt) return session;
-    const identity = sessionIdentity(session), bound = this.boundSessions.get(`prompt:${agent.id}:${prompt.since}`);
+    if (!session) return undefined;
+    const identity = sessionIdentity(session);
+    const stall = this.deps.activity.stall(agent, at);
+    const stallBound = stall ? this.boundSessions.get(`stalled:${agent.id}:${stall.since}`) : undefined;
+    if (stallBound !== undefined && stallBound !== identity) return undefined;
+    const prompt = this.deps.activity.prompt(agent, at);
+    if (!prompt) return session;
+    const bound = this.boundSessions.get(`prompt:${agent.id}:${prompt.since}`);
     return (bound === undefined || bound === identity) && (prompt.session === null || prompt.session === identity) ? session : undefined;
   }
 

@@ -72,7 +72,7 @@ up**, **Open terminal** for a prompt, **Resume…**, **Retry**), drawn as such a
 | --- | --- | --- |
 | **Blocked** | A worker blocked its task (`task_event` with `block`). The card says what the worker needs, in its words, and why when the worker named a reason, as a chip (*Blocked · Permissions*). A worker that gave no words reads "*Forge blocked without saying why. Open the thread to see what it was doing.*" | **Reply to <worker>…** posts one line in the task thread, addressed to the worker (it wakes it; the brain reads it in the same thread); sending the same words again after a failure posts them once. **Open thread**, **Ask <brain>** (opens the brain's DM with a link to the task in the draft; nothing is sent). A permission block shows the project's **permission maximum** with **Change…** (Project settings); an authorization block shows the project's **authorization rules** with a link to them. |
 | **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**, and reads as the action, small, over the agent's request. A request the rules leave to the brain that assigned the task is listed only once it escalates to you: that brain did not answer within 10 minutes, or is offline ([Brain approves](authorization-rules.md#brain-approves)); its notification starts with why. A set asked in a task thread names the task (its objective opens the thread) and the brain it is from: *Task Ship the importer · task from Atlas*. | Answer it on the card, or **Open thread**. The set sits flat in the card, at its full width, with no frame or state label of its own. An authorization request takes one click (see [Deciding authorization requests](#deciding-authorization-requests)). Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way, each in its place by age (in its project, and in the one list). Under a chip, the line says how many of that kind are left to load. A new revision loads them again; if that fails, the line says so and offers to load them again from the inline ones. For you lists an open set in one line (**Forge asks for authorization · Answer in Needs you**); its full card is here and in its thread. |
-| **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it; when its CLI reported that its turn ended (Codex after each turn, Claude Code when its Stop hook let the turn end), or the broker read its CLI waiting at its composer (a turn its CLI did not report, such as a Codex turn that ended in an error), a minute after that turn or the mail, and the card is listed at once ([Keeping agents listening](agent-connection.md#keeping-agents-listening)). Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Open terminal** shows the session, to see what the agent is doing first. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
+| **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it; when its CLI reported that its turn ended (Codex after each turn, Claude Code when its Stop hook let the turn end), a minute after that turn or the mail, or when the broker read its CLI waiting at its composer twice, a minute apart or more and the second a minute after the mail (a turn its CLI did not report, such as a Codex turn that ended in an error), at that second read; and the card is listed at once ([Keeping agents listening](agent-connection.md#keeping-agents-listening)). Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Open terminal** shows the session, to see what the agent is doing first. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
 | **Waiting at its terminal** | An agent's CLI shows a prompt that nobody answers: a permission or approval prompt, a trust or update question, a menu. A Claude Code session reports its permission prompts at once; for every CLI, the broker reads the screen of an agent that looks busy but has done nothing Hivemind saw for 3 minutes. Listed at once, with no threshold. The card shows the prompt's words, as plain text, where they come from, since when, and the mail queued meanwhile; once the broker read the prompt on screen, such an agent is not listed as not listening too. See [Waiting at its terminal](#waiting-at-its-terminal). | **Open terminal** shows the session, to answer the prompt there: the card's primary action. **Resume…** stops that session, then opens Launch agent on its host, as a stalled agent's does; right before the stop (Resume or **Stop session…**), the server must still list this very wait on this very session. **Open agent** opens the agent panel. Nothing is ever typed into a prompt from Needs you. |
 | **Disconnected** | The terminal broker lists a session whose agent has not been seen by Hivemind for longer than the threshold (6 hours unless you choose another). The CLI may have exited and left its shell, or hung. The card says what the agent leaves behind: its open tasks (up to three by name, each a link to its thread, the rest counted), for a brain those it delegated and whose results it reviews too (**delegated · waiting for its review**), and the mail queued for it: exactly, or **at least** so many when the inbox could not count it all, and never "no mail" when it could not count any. | **Open terminal** shows the session. **Resume…** stops the stale session, then opens Launch agent to resume the same agent on the host the session ran on. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
 
@@ -251,12 +251,13 @@ At the end of the view:
   The threshold is for an agent that may still be at work without calling Hivemind (a long build): one whose last
   activity was a finished turn, as its CLI reported it ([Keeping agents listening](agent-connection.md#keeping-agents-listening))
   or as the broker read it on its pane (its CLI waiting at its composer, [below](#waiting-at-its-terminal)), is not
-  working, so it is marked stalled a minute after that turn or its mail, whichever is later, and listed at once.
+  working, so it is marked stalled a minute after that turn or its mail, whichever is later (for a turn read on its
+  pane, at a read that finds it so), and listed at once.
   One already marked stalled by the 5 minutes whose turn then ends is listed once that minute has passed too, not as
   the turn ends. An agent launched from Hivemind with Codex is listed that way about a minute after it stopped listening,
   or within about 5 minutes when its turn ended in an error (Codex then reports nothing, and the broker reads its pane
-  once it has been quiet for 3 minutes, then every 2); a Claude Code agent is sent back to `wait` by its Stop hook first, and listed
-  that way only when it ends its turn again.
+  once it has been quiet for 3 minutes, then every 2: the second read of its composer lists it); a Claude Code agent
+  is sent back to `wait` by its Stop hook first, and listed that way only when it ends its turn again.
 - **Show a disconnected agent's session here after** 1, 2, 3, 6 (the default), 12, 24 or 48 hours.
 
 Each is stored in the hive and applies at once; *Saved.* beside it says so, and the select shows the value the server
@@ -348,8 +349,8 @@ the agent from being listed as not listening.
 server once a minute which agents look busy but went quiet (`GET /api/launcher/prompt-checks`): a brain or worker online
 (its MCP process heard from), not reserved, with no `wait` in flight, that has done nothing Hivemind saw for 3 minutes,
 whose pane was not read in the last 2 minutes, and whose session the broker lists (matched as a stalled agent's is, and
-created before the agent went quiet; while a prompt of it is listed, only the session its card is bound to). The hook's
-prompts to confirm come first, then the agents never read, then the least recently read, the quietest first among
+created before the agent went quiet; while a stall or a prompt of it is listed, only the session its card is bound
+to). The hook's prompts to confirm come first, then the agents never read, then the least recently read, the quietest first among
 equals, 16 at most: with more agents quiet than that, each one's turn comes all the same. For each, the broker runs
 Wake up's readiness check
 on that session's pane, by the same steps (the active pane by name once, then by its id, only while it is still the
@@ -359,18 +360,26 @@ most once a minute whatever the server asks. It reports `prompt` with the prompt
 waits at its composer, runs a turn, or exited and left its shell) or `unknown` (a screen it does not recognize, copy
 mode, another session under the name, a host or tmux that could not be asked), each with the rule that decided
 (`PUT /api/launcher/prompts`), dated when the read began: a read that took a while (an SSH round trip) is never dated
-after something the agent did meanwhile. The broker log names the session, the outcome and the rule, never the screen.
+after something the agent did meanwhile. A pane smaller than 16 rows or 60 columns may hide a running turn's status
+(above its top row, or cut at its right edge): its idle composer is reported as `clear` with the rule `pane.small`,
+which says nothing of the turn. The broker log names the session, the outcome and the rule, never the screen.
 
 **A read is also news of the agent's turn.** A `clear` read whose rule is an idle composer's (`footer.*`, or Claude
 Code's input box, `composer.box`) shows the CLI waiting at its composer: its turn has ended, whether or not its CLI said
 so. Codex runs no `notify` after a turn that ended in an error (a refused request, a usage limit, a lost connection)
-or was interrupted, so this read is how the server learns of that turn's end. It counts as a reported one does
-([Keeping agents listening](agent-connection.md#codex-turn-ends)): with mail waiting, the agent is marked stalled a
-minute after the read (or the mail, whichever is later) and listed as not listening at once, instead of after the
-threshold. A turn end its CLI reported since the agent's last progress is kept, with its own time. A later `clear` read
-of a running turn (`busy.*`) takes a known turn end back: something started another turn (Wake up, or someone typing
-in the session), and the agent is at work in it again. Reads that count for a prompt count here alike: begun after the
-agent's last progress, and not before a read that already counted.
+or was interrupted, so these reads are how the server learns of that turn's end
+([Keeping agents listening](agent-connection.md#codex-turn-ends)). One read is no proof: someone may start a turn in the
+session right after it. Reads of the idle composer one after the other (each within 5 minutes of the last) make a run,
+which any other read ends (a running turn, a prompt, copy mode, a screen it cannot read, `pane.small`), as does anything
+the agent does. A read of the run at least a minute after its first, and at least a minute after the mail came, confirms
+the turn's end for that mail: the agent is marked stalled at that read and listed as not listening at once, instead of
+after the threshold. So the listing is always a fresh read's, never an old read's: mail that comes after the last read
+waits for a read a minute after it, and so does newer mail once that mail is gone. A turn's end known already, reported
+by its CLI or confirmed so, is never taken back by a read, only by the agent's progress: a busy word on screen may be
+the conversation's own text ("press Esc to interrupt the command"), so a card stays listed, with its session and its
+episode, whatever the reads after it. Reads that count for a prompt count here alike: begun after the agent's last
+progress, not before a read that already counted, and only of the session a listed stall or prompt of the agent is
+bound to.
 
 A prompt the hook reported is also read on the screen once it is a minute old, to see that it is still there, and
 gives the card the screen's words.
@@ -433,13 +442,15 @@ it), so the apps, the tests and the fixtures read one copy. It holds:
   pointer then an option number at the bottom), `menu.above-composer` (the same above an idle composer),
   `prompt.numbered-option` (a numbered option from the composer's box down), `composer.box` (a `>` line between two
   rules), `composer.unrecognized`, `composer.none`, and the steps before the screen (`pane.shell`, `pane.copy-mode`,
-  `session.changed`, `host.unreachable`, `check.rate-limited`).
+  `session.changed`, `host.unreachable`, `check.rate-limited`), and `pane.small` (the prompt check's idle composer on a
+  pane too small to show a running turn's status).
 
 The reading, in order: a prompt word or a numbered option from the composer's box down (or anywhere at the bottom with
 no composer), or a menu's pointer from there down, is a **prompt**; a menu's pointer above the composer's box is a
 **prompt** too, unless that composer is idle (a footer word within 8 lines below it, or a rule above and below it):
 then it may well be the conversation's own numbered line ("› 1. …"), so the screen reads **unknown**
-(`menu.above-composer`): not reported as a prompt, and Wake up types nothing. Else a busy word is a **turn**; else a
+(`menu.above-composer`): not reported as a prompt, and Wake up types nothing. Else a busy word is a **turn** (a line is
+read with the next one too, for a status whose words the pane's width wrapped); else a
 composer line with a footer word within 8 lines below, or between two rules, is **ready**; else **unknown**. Each
 answer names the rule that decided it.
 
@@ -762,17 +773,18 @@ change and never waiting for a busy database; and each click of Wake up with its
 - `src/server/services/agent-activity.test.ts`: the stall Needs you reads, and since when the agent was quiet, without
   moving the projection, and with one start from its first read; a finished turn's minute, also after the five
   minutes, taken back by anything after it (a join too); a join with another session key starting afresh (the
-  superseded wait's end fenced out, the old session's turn forgotten); `POST /api/agent/turn-ended`; and a read of
-  the CLI at its composer as a turn's end its CLI did not report (from the read, a reported one kept, a read from
-  before the agent's progress or of an exited CLI ignored, a later read of a running turn taking it back).
+  superseded wait's end fenced out, the old session's turn forgotten); `POST /api/agent/turn-ended`; and reads of the
+  CLI at its composer as a turn's end its CLI did not report (confirmed at a read a minute after the first and the mail,
+  never on one read; a run ended by any other read, a gap, the agent's progress or another session; mail after the last
+  read, or newer mail, waiting for a fresh read; a read of a running turn taking back no end, reported or confirmed).
 - `src/mcp/session-hooks.unit.test.ts` and `src/mcp/session-hooks.test.ts`: Claude Code's Stop hook (blocked once per
   new mail: not again for a redelivery or a repeated join) and Codex's notify (its own `notify` read past dotted keys,
   with empty arguments) ([Keeping agents listening](agent-connection.md#keeping-agents-listening)).
 - `src/mcp/codex-turn-end.test.ts`: end to end, a real server over HTTP and real MCP processes joined in Hivemind
   sessions: the `notify` on a Codex launch's command, run as Codex runs it (on this Mac, and on a host through the
   remote runtime's layout under its home), gets the agent listed as not listening a minute after its mail; for a turn
-  that ended in an error (no notify), the broker's read of the agent's composer over the signed launcher channel does,
-  and a read of a running turn does not.
+  that ended in an error (no notify), the broker's reads of the agent's composer over the signed launcher channel do, at
+  the second, and a read of a running turn does not.
 - `src/server/needs-you-prompts.test.ts`: Waiting at its terminal: a hook's report listed at once with its words and
   notice (said to be the session's), kept by another prompt, gone when the agent acts, waits, or resumes through the
   API (the old key reporting nothing); a prompt that goes published though the activity stays; the report's plain text
@@ -781,9 +793,12 @@ change and never waiting for a busy database; and each click of Wake up with its
   made since), a claimed reservation and a resume read with no other request, every one of 33 quiet agents read in
   turn; the hook's prompt read a minute later; what a read lists, keeps or ends (the newest words, the wait's one id,
   unknown and copy mode, a late read older than one taken, a read from before the report or the agent's progress,
-  another session's or agent's, a namesake replacing a bound session, a prompt with no words); a read of the CLI at its
-  composer (Codex's footer, Claude Code's input box) listing an agent not listening a minute later, before the
-  threshold, and a read of a running turn not; and the signed launcher endpoints.
+  another session's or agent's, a namesake replacing a bound session, a prompt with no words); reads of the CLI at its
+  composer (Codex's footer, Claude Code's input box) listing an agent not listening at the second, a minute after the
+  first and the mail, before the threshold, and never on one read, a turn begun right after it, or an old read before
+  copy mode; a busy word after a turn's end keeping the card; a stall keeping its session while listed or hidden by a
+  threshold, a namesake's reads saying nothing of its agent; its episode ending when the agent listens, crediting the
+  wake-up, not when a prompt hides it; and the signed launcher endpoints.
 - `src/mcp/prompt-hook.test.ts`: the hook takes only a permission prompt's notification, does nothing outside a Hivemind
   session, and reaches its session's socket, never one in an open or linked folder; the listener (one prompt per
   connection, a failed report, malformed requests, nobody listening); and end to end, a Claude session's MCP process and `hivemind prompt-hook` putting the
@@ -792,9 +807,10 @@ change and never waiting for a busy database; and each click of Wake up with its
   Hivemind settings file beside the Stop hook, with and without a profile, a tap and a launch's own `--settings`.
 - `src/shared/cli-screen-patterns.unit.test.ts`: the patterns file (one id per rule, no text twice, every rule the reading
   names), the macOS build linking that very file, and every fixture naming a rule that fits and keeping nothing private
-  (in its screen, its words and its note, and in its file's name); and what a `clear` read says of the turn following
-  the patterns (ready rules end it, busy rules run it, for every rule and fixture, Codex's composer after a turn that
-  ended in an error included).
+  (in its screen, its words and its note, and in its file's name); and which `clear` reads show the CLI at its idle
+  composer following the patterns (the ready rules only, for every rule and fixture: Codex's composer after a turn that
+  ended in an error, not a running turn's status wrapped by the pane's width, a busy word in the conversation, an exited
+  CLI or `pane.small`).
 - `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
 - `src/server/migrations/runner.test.ts`: migration 57 keeps a saved disconnected threshold and leaves the stalled one
   unset; migration 64 follows each job's finished tasks, adds the seen markers, unset, and the indexes the status reads;
@@ -851,7 +867,8 @@ change and never waiting for a busy database; and each click of Wake up with its
   session's names), a saved fixture and its file's name;
   `PromptCheckTests.swift`: the broker's prompt check (a prompt with its words, a composer, a turn, a shell, copy mode,
   another session, an unknown host, the log naming the rule and not the screen, nothing ever typed, once a minute per
-  session), the Debug menu's fixture, and the round that reports to the server (each result dated when its read began); `TmuxTests.swift`: Wake up's tmux
+  session; an idle composer on a pane too short or too narrow to show a running turn's status reported as `pane.small`,
+  a status wrapped by the pane's width read as a turn), the Debug menu's fixture, and the round that reports to the server (each result dated when its read began); `TmuxTests.swift`: Wake up's tmux
   arguments; `HostsServiceTests.swift`: host problems and a host's retry; `RemoteHostLaunchTests.swift`: the broker's
   list reports, Wake up and a prompt check of a host's session there, and a host that cannot be listed now refusing a
   wake and an exact stop.
