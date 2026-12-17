@@ -11,6 +11,7 @@ import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
 import { launcherSignature } from "./launcher-channel.ts";
 import { listRows, markInboxRead, updateRows } from "./test-fixtures.ts";
+import { PRESENCE_IDLE_MS } from "../shared/types.ts";
 
 // Needs you's "Waiting at its terminal" (#465, docs/needs-you.md#waiting-at-its-terminal): an agent at a CLI prompt,
 // reported by Claude Code's Notification hook through the agent's MCP process, or read on its pane by Server.app's
@@ -169,6 +170,33 @@ test("an agent the broker saw at a prompt is listed as such, not also as not lis
   updateRows(f.hive, "agents", { online: 1 }, { id: f.worker.agent.id });
   assert.deepEqual(f.prompts(listedAt), [], "back online, it starts afresh: the old prompt and its time do not return");
   assert.ok(f.hive.needsYou.promptChecks(listedAt).checks.some(check => check.agentId === f.worker.agent.id), "its pane is read again at once");
+});
+
+test("#540: the presence sweep that marks an agent offline forgets its prompt then: a heartbeat before the activity sweep does not bring it back", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  f.beat(start);
+  f.hive.activity.action(f.worker.agent.id, start);
+  await f.report(PERMISSION);
+  f.sessions([{ name: "hm-alpha-forge", agent: f.worker.agent.name, createdAt: 5 }]);
+  f.beat(start + 1_000);
+  f.record(f.result());
+  assert.deepEqual(f.prompts().map(item => [item.agent.id, item.source]), [[f.worker.agent.id, "screen"]]);
+  assert.ok(!f.hive.needsYou.promptChecks().checks.some(check => check.agentId === f.worker.agent.id), "its pane was just read");
+  // Silent past PRESENCE_IDLE_MS: the presence sweep marks it offline. The activity sweep runs a turn later
+  // (docs/diagnostics.md#sweeps), and the agent's heartbeat comes back in between.
+  const away = start + 1_000 + PRESENCE_IDLE_MS + 1_000;
+  t.mock.timers.setTime(away);
+  f.hive.identity.sweepPresence();
+  assert.equal(f.hive.identity.getAgent(f.worker.agent.id).online, false);
+  t.mock.timers.setTime(away + 1_000);
+  assert.equal((await f.agentRequest("POST", "/api/agent/ping", f.worker.token)).status, 200);
+  t.mock.timers.setTime(away + 2_000);
+  f.hive.activity.sweep(away + 2_000);
+  assert.equal(f.hive.identity.getAgent(f.worker.agent.id).online, true);
+  assert.deepEqual(f.prompts(away + 2_000), [], "back online, it starts afresh: the old prompt and its time do not return");
+  assert.ok(f.hive.needsYou.promptChecks(away + 2_000).checks.some(check => check.agentId === f.worker.agent.id),
+    "its pane is read again at once");
 });
 
 test("Server.app is asked to read the panes of agents that look busy but went quiet, each with its session, and not too often", async t => {

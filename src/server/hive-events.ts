@@ -119,7 +119,17 @@ export const HIVE_BUS_MAX_LISTENERS = 10;
 
 export class HiveBus extends TypedEmitter<HiveEvents> {
   #storage: Storage | undefined;
+  #published = 0;
   constructor() { super(HIVE_BUS_MAX_LISTENERS); }
+
+  /**
+   * How many events the bus has delivered so far (a deferred one when its commit delivers it, a dropped one never). A
+   * caller that publishes tells from it whether its listeners published anything else meanwhile: then they changed
+   * something, which may be what the caller reads next (AgentActivityService.sweep).
+   */
+  get published(): number {
+    return this.#published;
+  }
 
   /**
    * Routes every emit through `storage.afterCommit`: inside a transaction the event
@@ -137,6 +147,7 @@ export class HiveBus extends TypedEmitter<HiveEvents> {
    */
   override emit<K extends keyof HiveEvents & string>(event: K, ...args: EventArgs<HiveEvents[K]>): boolean {
     const deliver = () => {
+      this.#published++;
       for (const listener of this.listeners(event)) {
         runEffect(() => (listener as (...payload: unknown[]) => void)(...args), `${event} listener`);
       }

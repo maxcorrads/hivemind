@@ -18,9 +18,10 @@ export type WaitEndReason = "mail" | "idle" | "aborted" | "superseded" | "shutdo
 
 export type AgentActivityDeps = {
   readonly identity: { getAgent(id: string): Agent; listAgents(): Agent[] };
-  readonly delivery: { queuedCount(agentId: string): number };
+  readonly delivery: { queuedCountsOf(agents: readonly Agent[]): Map<string, number> };
   readonly launcherQueue?: { launchPresence(agentId: string): { state: string; since: number } | null };
-  readonly bus: { emit(type: "agent", agent: Agent): void };
+  /** `published`: how many events the bus has delivered so far, its own and the agent events this service publishes. */
+  readonly bus: { emit(type: "agent", agent: Agent): void; readonly published: number };
   readonly lifecycleLog?: Pick<AgentLifecycleLog, 'record'>;
 };
 
@@ -222,6 +223,19 @@ export class AgentActivityService {
   }
 
   /**
+   * The presence sweep marked the agent offline (or its client said goodbye): it waits at no prompt Hivemind can vouch
+   * for, so what was known of one, and of the reads of its pane, goes now (docs/needs-you.md#waiting-at-its-terminal).
+   * Not at the next activity sweep: a heartbeat before it would make the agent present again, its old prompt with it.
+   * The `agent` event that tells of the change publishes it.
+   */
+  wentOffline(id: string): void {
+    const entry = this.observations.get(id);
+    if (!entry) return;
+    forgetPrompt(entry);
+    forgetChecks(entry);
+  }
+
+  /**
    * Whether `agent` looks busy, as Needs you's prompt check asks (docs/needs-you.md#waiting-at-its-terminal): a brain or
    * worker online (its MCP process heard from), not reserved, its inbox session current, with no wait in flight. Gives
    * since when this server has seen nothing from it (its last request or join, or when it started observing it), when its
@@ -361,11 +375,12 @@ export class AgentActivityService {
 
   /**
    * Moves the projection on and publishes the agent when it changed, with `announce` (a new last action), or when a
-   * prompt Needs you listed went (its activity may well stay the same).
+   * prompt Needs you listed went (its activity may well stay the same). `known` is the agent as just read (the sweep's
+   * roster); without it, the agent is read. True when it published the agent.
    */
-  private refresh(id: string, at: number, queued?: number, announce = false): void {
-    const agent = this.deps.identity.getAgent(id);
-    if (agent.role !== "brain" && agent.role !== "worker") return;
+  private refresh(id: string, at: number, queued?: number, announce = false, known?: Agent): boolean {
+    const agent = known ?? this.deps.identity.getAgent(id);
+    if (agent.role !== "brain" && agent.role !== "worker") return false;
     const entry = this.observation(id, at);
     // An agent gone offline waits at no prompt Hivemind can vouch for: what was known goes, so one that comes back
     // starts afresh, and a prompt found again is a new one.
@@ -385,11 +400,11 @@ export class AgentActivityService {
       }
     }
     entry.lastLoggedState = after.state;
-    if (announce || before?.state !== after.state || before?.hint !== after.hint) {
-      entry.publishedWorkAt = entry.lastWorkAt;
-      entry.publishedAt = at;
-      this.deps.bus.emit("agent", agent);
-    }
+    if (!announce && before?.state === after.state && before?.hint === after.hint) return false;
+    entry.publishedWorkAt = entry.lastWorkAt;
+    entry.publishedAt = at;
+    this.deps.bus.emit("agent", agent);
+    return true;
   }
 
   /**
@@ -400,19 +415,34 @@ export class AgentActivityService {
    * other is offline or pending whatever its mail, so it keeps the count it holds, which its queue changes still move,
    * rather than scanning up to ADDRESSED_SCAN_MAX rows each sweep. Its queue is counted again at the first sweep after
    * it is present again.
+   *
+   * The roster is read once, and the queues it counts all together before any agent is published: a few statements per
+   * sweep whatever the number of agents, not a few per agent (docs/diagnostics.md, "Sweeps"). Publishing an agent runs
+   * the bus's listeners, which may change what comes after it (post mail, change a membership, remove an agent): when
+   * anything else was published meanwhile, the agents after it are read again, and their queues counted again, as they
+   * stand then. Whether a queue is counted is decided from the roster as the sweep first read it.
    */
   sweep(at = Date.now()): void {
     const agents = this.deps.identity.listAgents();
     const active = new Set(agents.map(agent => agent.id));
-    for (const agent of agents) {
-      if (agent.role !== "brain" && agent.role !== "worker") continue;
-      const entry = this.observation(agent.id, at);
-      const count = !entry.queueCounted || (agent.removedAt === undefined && agent.archivedAt === undefined &&
-        !agent.pending && present(agent, at));
-      const queued = count ? this.deps.delivery.queuedCount(agent.id) : undefined;
-      if (count) entry.queueCounted = true;
+    let swept = agents.filter(agent => agent.role === "brain" || agent.role === "worker");
+    const counted = new Set(swept.filter(agent => !this.observation(agent.id, at).queueCounted || (agent.removedAt === undefined &&
+      agent.archivedAt === undefined && !agent.pending && present(agent, at))).map(agent => agent.id));
+    const count = (list: readonly Agent[]) => this.deps.delivery.queuedCountsOf(list.filter(agent => counted.has(agent.id)));
+    let counts = count(swept);
+    for (let i = 0; i < swept.length; i++) {
+      const agent = swept[i]!, entry = this.observation(agent.id, at);
+      if (counted.has(agent.id)) entry.queueCounted = true;
+      const published = this.deps.bus.published;
       // The last action of a burst the period held back goes out now.
-      this.refresh(agent.id, at, queued, this.activeNews(entry, at));
+      const own = this.refresh(agent.id, at, counts.get(agent.id), this.activeNews(entry, at), agent) ? 1 : 0;
+      if (this.deps.bus.published - published <= own || i + 1 === swept.length) continue;
+      const roster = new Map(this.deps.identity.listAgents().map(agent => [agent.id, agent]));
+      for (const id of roster.keys()) active.add(id);
+      // One that left the roster meanwhile (removed or archived) is published as it is now.
+      const rest = swept.slice(i + 1).map(agent => roster.get(agent.id) ?? this.deps.identity.getAgent(agent.id));
+      swept = [...swept.slice(0, i + 1), ...rest];
+      counts = count(rest);
     }
     for (const id of this.observations.keys()) if (!active.has(id)) this.observations.delete(id);
   }
