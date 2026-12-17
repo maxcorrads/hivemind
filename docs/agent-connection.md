@@ -546,15 +546,16 @@ then with `ask_human`'s file fields (#457), again on 2026-12-16 after the slimmi
 `set_thread_status` (#472), which took 421 bytes from every list, after six rarely used tools were removed (#473),
 with `watch_pr` (#466), with `decide_authorization` and the authorization marker's `approver` and `rule` (#467), and
 without task dependencies, the `reject` action, `send`'s `traceId` and `react`'s `present` (#474); on 2026-12-17 after
-`decide_authorization`'s description came to cover another brain's request (#542).
+`decide_authorization`'s description came to cover another brain's request and `ask_human`'s to say the answer comes in
+the result's thread (#542).
 
 | MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Without `set_thread_status` (2026-12-16) | After #473 (2026-12-16) | With `watch_pr` (2026-12-16) | With `decide_authorization` (2026-12-16) | After #474 (2026-12-16) | Now, after #542 (2026-12-17) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes | 22 tools, 20 260 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes | 22 tools, 20 260 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes | 16 tools, 15 875 bytes | 16 tools, 16 135 bytes | 16 tools, 15 490 bytes | 16 tools, 15 490 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes | 22 tools, 20 264 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes | 22 tools, 20 264 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes | 16 tools, 15 875 bytes | 16 tools, 16 135 bytes | 16 tools, 15 490 bytes | 16 tools, 15 494 bytes |
 
-No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 802 bytes: its
+No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 806 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)
 a model needs to form the call, plus the authorization marker (its action names and the request), which added 272 bytes,
 and the `attachmentIds` of questions and options (#457), which added 177. `send` says that its result gives the

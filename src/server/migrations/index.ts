@@ -53,6 +53,7 @@ import { dropUnusedConfiguration } from './drop-unused-configuration.ts';
 import { hotQueryIndexes } from './hot-query-indexes.ts';
 import { questionSetsEscalated } from './question-sets-escalated.ts';
 import { authorizationBrainRuleState } from "./authorization-brain-rule-state.ts";
+import { questionSetsTask } from "./question-sets-task.ts";
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -161,6 +162,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 74, name: "hot_query_indexes", up: hotQueryIndexes },
   { version: 75, name: "question_sets_escalated", up: questionSetsEscalated },
   { version: 76, name: "authorization_brain_rule_state", up: authorizationBrainRuleState },
+  { version: 77, name: "question_sets_task", up: questionSetsTask },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

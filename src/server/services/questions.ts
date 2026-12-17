@@ -73,13 +73,14 @@ type Route = { brain: Agent | null; peer?: true; rule?: string; channel: Channel
 const ENDED_TASK_STATES = ["cancelled", "rejected"] as const;
 
 /**
- * SQL over a set `q` and its message `m`: false for an authorization request asked in a task thread once the agent
- * that asked is neither the task's worker nor the brain that assigned it (the task was reassigned), a worker's request
- * once the contract it was asked under was replaced (a revision, even to the same worker: `contract_version`), or once
- * the task was cancelled or rejected. Any other set is bound to nothing. A request asked before contract versions were
- * recorded (NULL) reopens if its task comes back to the agent.
+ * SQL over a set `q`: false for an authorization request asked in a task thread (`task_id`, the task it is about even
+ * when it is posted in #brains for another brain to decide) once the agent that asked is neither the task's worker nor
+ * the brain that assigned it (the task was reassigned), a worker's request once the contract it was asked under was
+ * replaced (a revision, even to the same worker: `contract_version`), or once the task was cancelled or rejected. Any
+ * other set is bound to nothing. A request asked before contract versions were recorded (NULL) reopens if its task
+ * comes back to the agent.
  */
-const BOUND = `(q.authorization IS NULL OR NOT EXISTS (SELECT 1 FROM task_records t WHERE t.id = m.thread_id
+const BOUND = `(q.authorization IS NULL OR NOT EXISTS (SELECT 1 FROM task_records t WHERE t.id = q.task_id
   AND ((t.worker_id != q.asker_id AND json_extract(t.snapshot, '$.assignerId') IS NOT q.asker_id)
     OR (q.contract_version IS NOT NULL AND json_extract(t.snapshot, '$.contractVersion') IS NOT q.contract_version)
     OR json_extract(t.snapshot, '$.state') IN (${ENDED_TASK_STATES.map(state => `'${state}'`).join(", ")}))))`;
@@ -143,13 +144,20 @@ function questionView(question: Question, files: ReadonlyMap<string, NamedFile>,
 
 /**
  * SQL over a set `q`: true when Human is the one to decide it. Every set, except an authorization request the rules
- * leave to a brain until it escalates to Human (that brain did not answer in time, or was offline). Needs you and
- * Human's list of open sets show only these; the thread shows them all.
+ * leave to a brain until it escalates to Human (that brain did not answer in time, or could not decide it: BRAIN_AWAY).
+ * Needs you, Human's list of open sets and For you's count of what Needs you holds take only these; the thread shows
+ * them all.
  */
-const FOR_HUMAN = "(q.approver_id IS NULL OR q.escalated_at IS NOT NULL)";
+export const FOR_HUMAN = "(q.approver_id IS NULL OR q.escalated_at IS NOT NULL)";
 
-/** SQL over the deciding brain `b`: it is offline, or gone from the hive. */
-const BRAIN_OFFLINE = "(b.id IS NULL OR b.removed_at IS NOT NULL OR b.archived_at IS NOT NULL OR b.online = 0)";
+/**
+ * SQL over the deciding brain `b` of a set `q` whose message `m` is in channel `c`: it cannot decide it now, as it is
+ * offline, gone from the hive, or can no longer read the conversation the request is in, by the rule of
+ * ChannelService.canSeeChannel (a task thread moved to a replacement worker's channel, or the brain left the channel).
+ */
+const BRAIN_AWAY = `(b.id IS NULL OR b.removed_at IS NOT NULL OR b.archived_at IS NOT NULL OR b.online = 0
+  OR b.project_id IS NOT c.project_id OR (c.type = 'brains' AND b.role != 'brain')
+  OR NOT EXISTS (SELECT 1 FROM channel_members bm WHERE bm.channel_id = m.channel_id AND bm.agent_id = q.approver_id))`;
 
 /** An agent that cannot decide now: offline, or gone from the hive. */
 const offline = (agent: Agent) => agent.removedAt !== undefined || agent.archivedAt !== undefined || !agent.online;
@@ -157,7 +165,7 @@ const offline = (agent: Agent) => agent.removedAt !== undefined || agent.archive
 /** Why a request went to Human instead of the brain, as the refusal to that brain says it. */
 const ESCALATED: Record<AuthorizationEscalation, string> = {
   timeout: `you did not decide it within ${BRAIN_APPROVAL_TIMEOUT_MS / 60_000} minutes`,
-  offline: "you were offline",
+  offline: "you were offline, or could no longer read it",
 };
 
 /**
@@ -272,7 +280,7 @@ export class QuestionService {
         if (earlier.request_hash !== hash) throw new HiveError(409, "requestId was already used for another question set");
         return this.result(earlier.message_id, requestId, true);
       }
-      const contractVersion = asked ? this.bindAuthorization(actor, rootId) : null;
+      const { taskId, contractVersion } = asked ? this.bindAuthorization(actor, rootId) : { taskId: null, contractVersion: null };
       if (this.deps.archives.archived(channel.id) && (!rootId || !this.deps.tasks.has(rootId)))
         throw new HiveError(409, "Archived channel: no new work or root messages; use an existing task thread for closure");
       // Only sets that can still be answered count: one the agent can no longer read is closed, not waiting.
@@ -299,9 +307,9 @@ export class QuestionService {
       const ruleState = asked && isCatalogAction(asked.action)
         ? ruleStateFor(this.deps.authorization.snapshot(channel.projectId), asked.action) : null;
       this.db.prepare(`INSERT INTO question_sets(message_id, asker_id, request_id, request_hash, questions, created_at, authorization,
-        rule_state, approver_id, escalated_at, escalation, contract_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, actor.id,
-        requestId, hash, JSON.stringify(questions), at, authorization ? JSON.stringify(authorization) : null,
-        ruleState ? JSON.stringify(ruleState) : null, brain?.id ?? null, away ? at : null, away ? "offline" : null, contractVersion);
+        rule_state, approver_id, escalated_at, escalation, contract_version, task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id,
+        actor.id, requestId, hash, JSON.stringify(questions), at, authorization ? JSON.stringify(authorization) : null,
+        ruleState ? JSON.stringify(ruleState) : null, brain?.id ?? null, away ? at : null, away ? "offline" : null, contractVersion, taskId);
       // The asking agent's own uploads go with the set's message; files posted earlier stay on theirs.
       this.deps.files.bindAttachments(id, uploads);
       const message = this.deps.messageQueries.getMessageById(id);
@@ -314,10 +322,10 @@ export class QuestionService {
    * Where an authorization request may be asked (docs/authorization-rules.md). In a task thread, only by the task's
    * worker or the brain that assigned it, and not once the task was cancelled or rejected. A worker with an unfinished
    * task asks in a task thread, so the decision lands on that task's timeline; a brain may ask about anything, in its
-   * DM with Human or elsewhere. Returns the task's contract version for the worker's request in its task's thread,
-   * which the request is bound to (BOUND), and null otherwise.
+   * DM with Human or elsewhere. Returns what the request is bound to (BOUND): the task whose thread it is asked in,
+   * wherever it is posted, and for the worker's request the task's contract version; null otherwise.
    */
-  private bindAuthorization(actor: Agent, rootId: string | null): number | null {
+  private bindAuthorization(actor: Agent, rootId: string | null): { taskId: string | null; contractVersion: number | null } {
     const task = rootId ? this.db.prepare(`SELECT worker_id AS workerId, json_extract(snapshot, '$.assignerId') AS assignerId,
       json_extract(snapshot, '$.state') AS state, json_extract(snapshot, '$.contractVersion') AS contractVersion
       FROM task_records WHERE id = ?`).get(rootId) as
@@ -327,15 +335,16 @@ export class QuestionService {
         throw new HiveError(403, "Only the task's worker or the brain that assigned it asks for authorization in its thread");
       if ((ENDED_TASK_STATES as readonly string[]).includes(task.state))
         throw new HiveError(409, `This task was ${task.state}: it needs no authorization`);
-      return task.workerId === actor.id ? Number(task.contractVersion) : null;
+      return { taskId: rootId, contractVersion: task.workerId === actor.id ? Number(task.contractVersion) : null };
     }
-    if (actor.role !== "worker") return null;
+    const unbound = { taskId: null, contractVersion: null };
+    if (actor.role !== "worker") return unbound;
     const open = this.db.prepare(`SELECT id, channel_id AS channelId FROM task_records WHERE worker_id = ?
       AND ${OPEN_TASK_SQL} ORDER BY rowid DESC LIMIT 1`)
       .get(actor.id) as { id: string; channelId: string } | undefined;
     if (open) throw new HiveError(400, `Ask for authorization in the thread of the task it concerns: pass that task's channel `
       + `and its id as threadId (your unfinished task ${open.id} is in channel ${open.channelId})`);
-    return null;
+    return unbound;
   }
 
   /**
@@ -390,8 +399,7 @@ export class QuestionService {
 
   /** Whether an authorization request is still bound to its task (BOUND); any other set always is. */
   private bound(messageId: string): boolean {
-    return Boolean(this.db.prepare(`SELECT 1 FROM question_sets q JOIN messages m ON m.id = q.message_id
-      WHERE q.message_id = ? AND ${BOUND}`).get(messageId));
+    return Boolean(this.db.prepare(`SELECT 1 FROM question_sets q WHERE q.message_id = ? AND ${BOUND}`).get(messageId));
   }
 
   /**
@@ -510,18 +518,18 @@ export class QuestionService {
 
   /**
    * Sends to Human every request the rules leave to a brain that the brain has not decided: after
-   * BRAIN_APPROVAL_TIMEOUT_MS (`timeout`), or as soon as that brain is offline or gone from the hive (`offline`). From
-   * then on it is in Needs you, Human decides it and the brain no longer may. The server runs it when it starts, on its
-   * sweep and as soon as a brain goes offline; `decide` runs it for the request it decides (`only`). A test passes `at`.
-   * Returns how many it escalated.
+   * BRAIN_APPROVAL_TIMEOUT_MS (`timeout`), or as soon as that brain is offline, gone from the hive or no longer able to
+   * read the conversation the request is in (`offline`: BRAIN_AWAY). From then on it is in Needs you, Human decides it
+   * and the brain no longer may. The server runs it when it starts, on its sweep and as soon as a brain goes offline;
+   * `decide` runs it for the request it decides (`only`). A test passes `at`. Returns how many it escalated.
    */
   escalate(at = now(), only?: string): number {
     return this.deps.storage.transaction(() => {
-      const rows = this.db.prepare(`SELECT q.message_id AS id, CASE WHEN ${BRAIN_OFFLINE} THEN 'offline' ELSE 'timeout' END AS reason
+      const rows = this.db.prepare(`SELECT q.message_id AS id, CASE WHEN ${BRAIN_AWAY} THEN 'offline' ELSE 'timeout' END AS reason
         FROM question_sets q CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id
           JOIN agents a ON a.id = q.asker_id LEFT JOIN agents b ON b.id = q.approver_id
         WHERE q.answered_at IS NULL AND q.approver_id IS NOT NULL AND q.escalated_at IS NULL AND ${REACHABLE}
-          AND (q.created_at <= ? OR ${BRAIN_OFFLINE}) AND (? IS NULL OR q.message_id = ?)`)
+          AND (q.created_at <= ? OR ${BRAIN_AWAY}) AND (? IS NULL OR q.message_id = ?)`)
         .all(at - BRAIN_APPROVAL_TIMEOUT_MS, only ?? null, only ?? null) as { id: string; reason: AuthorizationEscalation }[];
       const mark = this.db.prepare("UPDATE question_sets SET escalated_at = ?, escalation = ? WHERE message_id = ? AND escalated_at IS NULL");
       for (const row of rows) mark.run(at, row.reason, row.id);

@@ -238,8 +238,9 @@ For actions you want checked, but not necessarily by you, set the rule to **Brai
   where every brain reads. `ask_human` returns the brain's name as `approver` and the request's `channelId` and
   `rootId`. With no other brain online (or #brains archived), the request comes to you where it was asked, and its
   first line says why: *Authorization request for Human (no other brain of this project is online)*. A brain's
-  request is never bound to a task contract; one posted in #brains is in no task's thread, so it stays open when the
-  task ends and is not on its timeline. The orders tell brains to file pushes as `push_branch` and pull requests,
+  request is never bound to a task contract, but one asked in its task's thread is bound to that task wherever it is
+  posted: posted in #brains, it is in no task's thread and not on the task's timeline, yet it closes all the same when
+  the task is cancelled or rejected. The orders tell brains to file pushes as `push_branch` and pull requests,
   drafts included, as `open_pull_request`, so the rules for those actions apply to them.
 - **Where it goes.** The request is a message in the task's thread addressed to that brain (it wakes the brain, not
   you), whose first line reads *Authorization request for Atlas, the brain that assigned this task* (for a brain's own
@@ -266,15 +267,17 @@ For actions you want checked, but not necessarily by you, set the rule to **Brai
   the request is for (a worker's task contract), approve only what they plainly allow, exactly as requested, approve a
   request under a named custom rule only when that rule plainly covers it, and deny with a reason when unsure.
 - **Escalation.** If the brain has not decided within **10 minutes**, or is offline (its session left Hivemind or
-  has been silent for 10 minutes; or the brain was removed or archived), the request escalates to you: it appears in
-  Needs you, with a macOS notification whose text starts *Atlas did not answer* or *Atlas is offline*, and the card
-  says why it came to you. A request asked while the brain is offline comes to you at once, addressed to you and not
-  to the brain (*Authorization request for Human (Atlas, the brain that assigned this task, is offline)*). The server
-  sends a request to you as soon as its brain goes offline (it leaves Hivemind, or the presence sweep finds it
-  silent), so a brain that comes back cannot decide it; it checks the deadline on its 15-second sweep and when it
-  starts (for what passed its deadline while it was stopped), and at the brain's decision itself: a decision past the
-  deadline is refused (409) and the request comes to you at that moment, even before the sweep. From then on only you
-  decide it; the brain's attempt is refused (409) with the reason.
+  has been silent for 10 minutes; or the brain was removed or archived), or can no longer read the conversation the
+  request is in (the task's thread moved to a replacement worker's channel the brain is not in, or the brain left the
+  channel), the request escalates to you: it appears in Needs you, with a macOS notification whose text starts *Atlas
+  did not answer* or *Atlas is offline or out of the conversation*, and the card says why it came to you. A request
+  asked while the brain is offline comes to you at once, addressed to you and not to the brain (*Authorization request
+  for Human (Atlas, the brain that assigned this task, is offline)*). The server sends a request to you as soon as its
+  brain goes offline (it leaves Hivemind, or the presence sweep finds it silent), so a brain that comes back cannot
+  decide it; it checks the deadline, and whether the brain can still read the request, on its 15-second sweep and when
+  it starts (for what passed its deadline while it was stopped), and at the brain's decision itself: a decision past
+  the deadline is refused (409) and the request comes to you at that moment, even before the sweep. From then on only
+  you decide it; the brain's attempt is refused (409) with the reason.
 - **You can decide first.** While it waits for the brain, the card in the thread is yours to answer too; whoever
   decides first decides, and the other is refused.
 - **Who decided, in the statistics.** [Supervision statistics](supervision.md#authorization-requests) count each
@@ -371,7 +374,8 @@ with the revision of the rules in the orders it was last given, deleted with the
 you instead), `decision_reason` (the brain's reason) and `contract_version` (the task contract a worker's request was
 asked under). A custom rule a worker named is kept in the request's marker (`question_sets.authorization`). Migration
 76 records Brain approves as the rule state of the earlier requests it can tell were asked under such a rule, which
-were recorded as allowed (#535). See [Storage, backup and restore](storage-and-backup.md).
+were recorded as allowed (#535). Migration 77 adds `question_sets.task_id`, the task a request is about wherever it is
+posted (#542). See [Storage, backup and restore](storage-and-backup.md).
 
 ## Verification
 
@@ -389,15 +393,19 @@ were recorded as allowed (#535). See [Storage, backup and restore](storage-and-b
   winning, a brain alone asking Human, a worker outside a task), a brain's own request decided by another online brain
   (never the one asking; where it is posted, the brain that reads it first, then the one heard from last, never a
   removed one; a named custom rule; Ask me, Allowed and no rule for Human; escalation once that brain goes offline;
-  none online), the brain's decision over HTTP (who may decide, once, a repeat, a reason, Human deciding first), what
-  the worker receives, escalation after the timeout and when the brain is offline (at once, and later), the deadline
-  at the decision itself (before the sweep, and after a restart), the server escalating as soon as the brain leaves (a
-  brain that comes back is refused) and at start, Needs you and its notice, the task timeline and its redacted export,
-  a reassigned task's request that never escalates, a worker's request closed by a revision to the same worker, and
-  why an escalated request came (its Brain approves rule).
+  none online; a request posted in #brains closed when its task is cancelled, never escalating; escalation once the
+  deciding brain can no longer read the request, its task's thread moved to a replacement's channel), the brain's
+  decision over HTTP (who may decide, once, a repeat, a reason, Human deciding first), what the worker receives,
+  escalation after the timeout and when the brain is offline (at once, and later), the deadline at the decision itself
+  (before the sweep, and after a restart), the server escalating as soon as the brain leaves (a brain that comes back
+  is refused) and at start, Needs you and its notice, the task timeline and its redacted export, a reassigned task's
+  request that never escalates, a worker's request closed by a revision to the same worker, and why an escalated
+  request came (its Brain approves rule).
 - `src/server/migrations/authorization-brain-rule-state.test.ts`: migration 76 records Brain approves for the requests
   it can tell were asked under it (sent to a brain by the action's own rule, or asked under the revision the project
   still has), and leaves every other rule state as it was.
+- `src/server/migrations/question-sets-task.test.ts`: migration 77 binds each existing authorization request to the
+  task whose thread it was asked in, and nothing else.
 - `src/shared/authorization.unit.test.ts`: visible-text checks on requests and custom rules, the reserved size of the
   largest rules, quoted contract text that cannot forge the rules section, the "why" line, the rule Approve and always
   allow adds, the holders line, and who decides a request (`approver`, rule references and their revision).

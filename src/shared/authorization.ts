@@ -37,7 +37,10 @@ export const AUTHORIZATION_DECISION_LABELS: Record<AuthorizationDecision, string
  * Needs you.
  */
 export const BRAIN_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
-/** Why a request the rules leave to a brain went to Human: the brain did not answer in time, or it was offline. */
+/**
+ * Why a request the rules leave to a brain went to Human: the brain did not answer in time, or it could not decide it
+ * (`offline`: it was offline, gone from the hive, or could no longer read the conversation the request is in).
+ */
 export type AuthorizationEscalation = "timeout" | "offline";
 
 export const AUTHORIZATION_LIMITS = { customRules: 8, text: 240, request: 400 } as const;

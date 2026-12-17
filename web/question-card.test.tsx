@@ -857,7 +857,7 @@ test("a request the rules leave to the brain says who decides it, when it came t
   assert.match(late, /tone-chip warn">Needs your decision</);
   assert.match(late, /but it did not answer within 10 minutes: the decision is yours\./);
   const away = set({ status: "open", approver: { id: "b", name: "Atlas", escalated: { at: 2, reason: "offline" } } });
-  assert.match(away, /but it was offline: the decision is yours\./);
+  assert.match(away, /but it was offline or could no longer read this conversation: the decision is yours\./);
   // Decided by the brain: the decision, who gave it and its reason, never as markup.
   const denied = set({ status: "answered", answers: [{ selected: ["Deny"] }], answeredAt: 3, answerMessageId: "d",
     approver: { id: "b", name: "Atlas", decided: { reason: "<b>CI</b> is red" } } });
@@ -868,7 +868,7 @@ test("a request the rules leave to the brain says who decides it, when it came t
   const peer = { id: "v", name: "Vega", peer: true } as const;
   assert.match(set({ status: "open", approver: peer }), /The rules leave this to <bdi>Vega<\/bdi>, another brain of this project\. It comes to you/);
   assert.match(set({ status: "open", approver: { ...peer, escalated: { at: 2, reason: "offline" } } }),
-    /The rules leave this to <bdi>Vega<\/bdi>, another brain of this project, but it was offline: the decision is yours\./);
+    /The rules leave this to <bdi>Vega<\/bdi>, another brain of this project, but it was offline or could no longer read this conversation: the decision is yours\./);
   assert.match(set({ status: "answered", answers: [{ selected: ["Approve"] }], answeredAt: 3, answerMessageId: "d", approver: { ...peer, decided: {} } }),
     /Decided by <bdi>Vega<\/bdi>, another brain of this project\./);
   // A request under a custom rule shows that rule, Human's words isolated like the request.

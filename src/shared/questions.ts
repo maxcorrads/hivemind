@@ -114,8 +114,8 @@ export type QuestionStatus = "open" | "answered" | "closed";
 /**
  * The brain that decides an authorization request the rules leave to it (docs/authorization-rules.md): the brain that
  * assigned the asking worker's task, or for a brain's own request another brain of the project (`peer`). `escalated`
- * once the request went to Human instead, because that brain did not answer in time or was offline; `decided` once
- * that brain decided, with its reason when it gave one.
+ * once the request went to Human instead, because that brain did not answer in time, was offline or could no longer
+ * read the conversation; `decided` once that brain decided, with its reason when it gave one.
  */
 export type AuthorizationApprover = {
   id: string;

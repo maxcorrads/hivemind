@@ -264,8 +264,8 @@ test("an offline brain sends the request to Human: at once when it asks, and as 
   assert.equal(f.hive.questions.escalate(at), 1);
   assert.equal(f.hive.messageQueries.getMessageById(waiting.id).questionSet!.approver!.escalated!.reason, "offline");
   assert.throws(() => f.hive.questions.decide(f.agent(f.brain.agent.id), waiting.id, { decision: "approve" }),
-    { status: 409, message: "This authorization request went to Human: you were offline" });
-  assert.match(f.notices().find(entry => entry.id === `question:${waiting.id}`)!.body, new RegExp(`^${f.brain.agent.name} is offline · `));
+    { status: 409, message: "This authorization request went to Human: you were offline, or could no longer read it" });
+  assert.match(f.notices().find(entry => entry.id === `question:${waiting.id}`)!.body, new RegExp(`^${f.brain.agent.name} is offline or out of the conversation · `));
 
   // Asked while the brain is offline: straight to Human, marked as escalated, and its body says why.
   const asked = f.ask({ ...push, request: "Push the docs branch" });
@@ -322,7 +322,7 @@ test("the server escalates at once when the brain goes offline, and at start wha
   f.hive.identity.setOffline(f.brain.agent.id);
   assert.equal(f.hive.messageQueries.getMessageById(waiting.id).questionSet!.approver!.escalated!.reason, "offline");
   const back = await agentPost(f.brain.token, `/api/agent/questions/${waiting.id}/decision`, { decision: "approve" });
-  assert.deepEqual([back.status, back.data.error], [409, "This authorization request went to Human: you were offline"]);
+  assert.deepEqual([back.status, back.data.error], [409, "This authorization request went to Human: you were offline, or could no longer read it"]);
   assert.equal(f.agent(f.brain.agent.id).online, true, "the brain is back online");
   assert.equal(f.hive.messageQueries.getMessageById(waiting.id).questionSet!.answers, undefined, "nothing was decided");
   await server.shutdown();
@@ -430,11 +430,71 @@ test("a brain's own request under Brain approves goes to another online brain of
   assert.equal(f.hive.questions.escalate(), 5, "the four asked where Vega reads or in #brains, and this one");
   assert.deepEqual(f.hive.messageQueries.getMessageById(waiting.id).questionSet!.approver!.escalated!.reason, "offline");
   assert.ok(f.openForHuman().includes(waiting.id));
-  assert.match(f.notices().find(entry => entry.id === `question:${waiting.id}`)!.body, new RegExp(`^${vega.name} is offline · `));
+  assert.match(f.notices().find(entry => entry.id === `question:${waiting.id}`)!.body, new RegExp(`^${vega.name} is offline or out of the conversation · `));
   const alone = ask({ ...push, request: "Push the fixtures branch" });
   assert.deepEqual([alone.approver, alone.channelId], ["Human", f.hive.channels.openDm(f.agent(atlas.id), "Human").id]);
   assert.equal(f.hive.messageQueries.getMessageById(alone.id).body.split("\n")[0],
     "Authorization request for Human (no other brain of this project is online)");
+});
+
+test("a brain's own request posted in #brains stays bound to the task it was asked about: cancelling the task closes it (#542)", t => {
+  const f = fixture(t);
+  const atlas = f.brain.agent, vega = f.hive.identity.join({ role: "brain" }).agent;
+  const brains = f.hive.channels.getChannel("brains", f.project.id);
+  // Asked in its task's thread, a DM with its worker Vega cannot read: posted in #brains, outside the thread.
+  const inTask = f.hive.questions.ask(f.agent(atlas.id), { authorization: push, channel: f.task.channelId, threadId: f.task.id });
+  assert.deepEqual([inTask.approver, inTask.channelId, inTask.rootId], [vega.name, brains.id, inTask.id]);
+  // Asked about no task: bound to nothing.
+  const free = f.hive.questions.ask(f.agent(atlas.id), { authorization: { ...push, request: "Push the docs branch" } });
+  assert.deepEqual([free.approver, free.channelId], [vega.name, brains.id]);
+
+  f.hive.tasks.control(f.human, f.task.id, { requestId: crypto.randomUUID(), expectedRevision: f.hive.tasks.get(f.human, f.task.id).revision,
+    action: { type: "cancel", reason: "Not needed" } });
+  const status = (id: string) => f.hive.messageQueries.getMessageById(id).questionSet!.status;
+  assert.deepEqual([status(inTask.id), status(free.id)], ["closed", "open"]);
+  // Neither Vega nor Human may decide it any more, and it never escalates: not after the deadline, nor once Vega is away.
+  assert.throws(() => f.hive.questions.decide(f.agent(vega.id), inTask.id, { decision: "approve" }),
+    { status: 409, message: /no longer works on this task, or it was cancelled or rejected: this authorization request is closed/ });
+  assert.throws(() => f.hive.questions.answer(f.human, inTask.id, { answers: [{ selected: ["Approve"] }] }), { status: 409 });
+  f.hive.identity.setOffline(vega.id);
+  assert.equal(f.hive.questions.escalate(Date.now() + 2 * BRAIN_APPROVAL_TIMEOUT_MS), 1, "only the request about no task");
+  assert.ok(f.openForHuman().includes(free.id));
+  assert.ok(!f.openForHuman().includes(inTask.id));
+  assert.equal(f.hive.messageQueries.getMessageById(inTask.id).questionSet!.approver!.escalated, undefined);
+});
+
+test("a request goes to Human once the brain deciding it can no longer read it: its task's thread moved to a replacement's channel", t => {
+  const f = fixture(t);
+  const atlas = f.brain.agent, vega = f.hive.identity.join({ role: "brain" }).agent;
+  // A task in a channel Vega reads: Atlas's own request stays in the thread, for Vega; the worker's goes to Atlas.
+  const shared = f.hive.channels.createChannel(f.agent(atlas.id), { name: "importer", type: "private",
+    memberNames: [f.worker.agent.name, vega.name] });
+  const task = f.hive.tasks.assign(f.agent(atlas.id), { requestId: "assign-shared", worker: f.worker.agent.name, channel: shared.id,
+    contract }).task as TaskSnapshot;
+  const own = f.hive.questions.ask(f.agent(atlas.id), { authorization: push, channel: shared.id, threadId: task.id });
+  assert.deepEqual([own.approver, own.channelId, own.rootId], [vega.name, shared.id, task.id]);
+  const workers = f.hive.questions.ask(f.agent(f.worker.agent.id), { authorization: { ...push, request: "Push the fixtures" },
+    channel: shared.id, threadId: task.id });
+  assert.equal(workers.approver, atlas.name);
+  // Elsewhere, Vega keeps reading what it decides.
+  const elsewhere = f.hive.questions.ask(f.agent(atlas.id), { authorization: { ...push, request: "Push the docs branch" } });
+  assert.equal(f.hive.questions.escalate(), 0, "every brain reads what it decides");
+
+  // Atlas replaces the worker: the task's thread moves to a fresh private channel Vega is not in.
+  const fresh = f.hive.channels.createChannel(f.agent(atlas.id), { name: "importer-2", type: "private", memberNames: [f.worker.agent.name] });
+  f.hive.tasks.rehomeForReplacement(f.agent(atlas.id), task.id, fresh.id);
+  assert.equal(f.hive.messageQueries.getMessageById(own.id).channelId, fresh.id);
+  // The sweep sends it to Human at once, as for a brain that went offline; Atlas still reads its worker's request.
+  assert.equal(f.hive.questions.escalate(), 1);
+  const set = f.hive.messageQueries.getMessageById(own.id).questionSet!;
+  assert.deepEqual([set.status, set.approver!.escalated!.reason], ["open", "offline"]);
+  assert.deepEqual([workers.id, elsewhere.id].map(id => f.hive.messageQueries.getMessageById(id).questionSet!.approver!.escalated), [undefined, undefined]);
+  assert.ok(f.openForHuman().includes(own.id));
+  assert.match(f.notices().find(entry => entry.id === `question:${own.id}`)!.body, new RegExp(`^${vega.name} is offline or out of the conversation · `));
+  // Vega cannot reach it any more; Human decides it, and the answer reaches Atlas in the task's thread.
+  assert.throws(() => f.hive.questions.decide(f.agent(vega.id), own.id, { decision: "approve" }), { status: 404 });
+  const { answer } = f.hive.questions.answer(f.human, own.id, { answers: [{ selected: ["Approve"] }] });
+  assert.deepEqual([answer.channelId, answer.threadId, answer.recipientIds], [fresh.id, task.id, [atlas.id]]);
 });
 
 test("the brain chosen for another brain's request reads the conversation it is asked in, then is the one heard from last", t => {

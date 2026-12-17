@@ -57,7 +57,8 @@ test("authorization_brain_rule_state records Brain approves for the requests it 
     current: { revision: 2, decision: "brain" } });
   assert.deepEqual(db.prepare("SELECT message_id, asker_id, authorization, approver_id, created_at FROM question_sets ORDER BY rowid").all(), others,
     "only the rule state changes");
-  // The card reads the rule as it was.
+  // The card, on the schema the later migrations make, reads the rule as it was.
+  applyMigrations(db);
   assert.deepEqual(questionViews(db, ["toBrain"]).get("toBrain")!.questionSet!.ruleState, { revision: 1, decision: "brain" });
   // Running it again changes nothing.
   const after = states();

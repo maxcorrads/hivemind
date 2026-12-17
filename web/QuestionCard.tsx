@@ -128,7 +128,7 @@ function ApproverNote({ set }: { set: QuestionSetView }) {
   if (set.status !== "open") return null;
   if (approver.escalated) return <p className="card-meta question-approver" role="status">
     The rules leave this to <bdi>{approver.name}</bdi>, {who}, but it {approver.escalated.reason === "offline"
-      ? "was offline" : `did not answer within ${MINUTES} minutes`}: the decision is yours.
+      ? "was offline or could no longer read this conversation" : `did not answer within ${MINUTES} minutes`}: the decision is yours.
   </p>;
   return <p className="card-meta question-approver">
     The rules leave this to <bdi>{approver.name}</bdi>, {who}. It comes to you if that brain does

@@ -208,3 +208,33 @@ test("mounted app: For you lists an open authorization request in one line that 
   await until(() => location.hash === "#/needs-you", "Needs you opens");
   await until(() => Boolean(host.querySelector(`main.desk article[aria-label="Authorization from ${worker.name}"]`)), "with the request");
 });
+
+test("mounted app: For you names the brain a request is still with and opens its thread; it counts with Needs you once it escalates", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "question-flow-"));
+  const hive = new Hive(path.join(dir, "hive.db")), human = hive.identity.getAgent("human");
+  const atlas = hive.identity.join({ role: "brain" }).agent, vega = hive.identity.join({ role: "brain" }).agent;
+  const project = hive.projects.getProjectBySlug("acme");
+  hive.authorization.update(human, project.id, { expectedRevision: 0, rules: [{ action: "push_branch", decision: "brain" }] });
+  const general = hive.channels.getChannel("general", project.id);
+  // Human starts a thread in #general; Atlas asks there, and Vega, who reads #general, decides (#542).
+  const root = hive.messages.postMessage(human, { channel: general.id, body: "Ship the importer today" });
+  markInboxRead(hive);
+  const asked = hive.questions.ask(atlas, { authorization: { action: "push_branch", request: "Push the importer branch" },
+    channel: general.id, threadId: root.id });
+  assert.equal(asked.approver, vega.name);
+  // Needs you does not hold it yet, so the badge has nothing to count once instead of twice.
+  assert.equal(hive.reads.readSnapshot(human).questionUnread?.acme, 0);
+  const { host, until } = await mount(t, hive, "#/inbox/acme", dir);
+  const row = () => host.querySelector(`article.inbox-ask[aria-label="${atlas.name} asks for authorization"]`);
+  await until(() => Boolean(row()), "the request is one line in For you");
+  assert.match(row()!.textContent!, new RegExp(`^${atlas.name} asks for authorization in #general · Waiting for ${vega.name} · Open thread`));
+  const buttons = () => Array.from(row()!.querySelectorAll("button")).map(button => button.textContent);
+  assert.ok(!buttons().includes("Answer in Needs you"), "Needs you does not list it");
+  const open = Array.from(row()!.querySelectorAll("button")).find(button => button.textContent === "Open thread")!;
+  await act(async () => (open as unknown as HTMLButtonElement).click());
+  await until(() => location.hash === `#/c/${encodeURIComponent(general.id)}/t/${encodeURIComponent(root.id)}`, "its thread opens");
+  // Vega goes offline: the request escalates to Needs you, and counts once there.
+  hive.identity.setOffline(vega.id);
+  assert.equal(hive.questions.escalate(), 1);
+  assert.equal(hive.reads.readSnapshot(human).questionUnread?.acme, 1);
+});

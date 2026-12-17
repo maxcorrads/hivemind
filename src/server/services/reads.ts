@@ -4,7 +4,7 @@ import type { FeedOptions, ReadState } from "../read-state.ts";
 import type { ChannelService } from "./channels.ts";
 import type { MessageQueries } from "./message-queries.ts";
 import type { AgentDirectory, Core } from "./ports.ts";
-import { REACHABLE } from "./questions.ts";
+import { FOR_HUMAN, REACHABLE } from "./questions.ts";
 
 export type ReadServiceDeps = Core & {
   readonly readState: ReadState;
@@ -185,8 +185,10 @@ export class ReadService {
       const withForYou = scope.filter((channel) => forYou[channel.id]).map((channel) => channel.id);
       const mentionCounts: Record<string, number> = Object.fromEntries(channels.map((channel) => [channel.project, 0]));
       for (const channel of scope) mentionCounts[channel.project] = (mentionCounts[channel.project] ?? 0) + (forYou[channel.id] ?? 0);
-      // An unread For you question set is in a channel that has For you messages, so only those are asked.
-      const open = actor.role === "human" && withForYou.length ? this.deps.readState.openQuestionCounts(actor.id, withForYou, REACHABLE) : {};
+      // An unread For you question set is in a channel that has For you messages, so only those are asked. Only a set
+      // Needs you holds counts: one Human decides, not a request still with the brain the rules leave it to.
+      const open = actor.role === "human" && withForYou.length
+        ? this.deps.readState.openQuestionCounts(actor.id, withForYou, `${FOR_HUMAN} AND ${REACHABLE}`) : {};
       return {
         ...this.deps.readState.stamp(),
         unread,
