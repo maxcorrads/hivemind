@@ -290,6 +290,7 @@ export class IdentityService implements AgentDirectory {
       assertResumable(agent);
       return storage.transaction(() => {
         this.touch(agent.id, true);
+        this.joined(agent.id);
         this.claimTerminalSession(agent.id, input.terminalSession ?? null);
         return { agent: this.getAgent(agent.id), token: input.token!, created: false };
       });
@@ -316,6 +317,7 @@ export class IdentityService implements AgentDirectory {
       return storage.transaction(() => {
         const token = this.replaceAgentSession(agent.id);
         this.touch(agent.id, true);
+        this.joined(agent.id);
         this.claimTerminalSession(agent.id, input.terminalSession ?? null);
         this.deps.lifecycleLog?.record({ agentId: agent.id, projectId: agent.projectId, actorId: null,
           kind: 'resumed', summary: 'Agent resumed its existing identity.', source: 'server' });
@@ -366,6 +368,7 @@ export class IdentityService implements AgentDirectory {
       }
       const maxSeq = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS n FROM messages").get() as { n: number };
       this.db.prepare("UPDATE agents SET inbox_cursor = ? WHERE id = ?").run(maxSeq.n, id);
+      this.joined(id);
       this.claimTerminalSession(id, input.terminalSession ?? null, false);
       this.deps.lifecycleLog?.record({ agentId: id, projectId: project.id, actorId: null,
         kind: 'joined', summary: 'Agent joined the hive.', source: 'server' });
@@ -448,6 +451,7 @@ export class IdentityService implements AgentDirectory {
       const token = this.replaceAgentSession(agent.id);
       this.db.prepare("UPDATE agents SET pending_until = NULL, claim_hash = NULL WHERE id = ?").run(agent.id);
       this.touch(agent.id, true);
+      this.joined(agent.id);
       this.claimTerminalSession(agent.id, input.terminalSession ?? null, false);
       this.deps.lifecycleLog?.record({ agentId: agent.id, projectId: agent.projectId, actorId: null,
         kind: 'joined', summary: 'Reserved worker claimed its identity.', source: 'server' });
@@ -484,6 +488,25 @@ export class IdentityService implements AgentDirectory {
     const own = this.db.prepare("UPDATE agents SET terminal_session = ? WHERE id = ? AND terminal_session IS NOT ?").run(session, agentId, session);
     if (announce && Number(own.changes) > 0) changed.push(agentId);
     if (changed.length) this.deps.storage.afterCommit(() => { for (const id of changed) this.deps.bus.emit("agent", this.getAgent(id)); });
+  }
+
+  /**
+   * Records that the agent joined now (`joined_at`): every join writes it, whatever the heartbeat's throttle left of
+   * `last_seen_at`. Needs you takes a session for the agent's own launch only when this came after tmux created it
+   * (docs/needs-you.md#not-joined).
+   */
+  private joined(agentId: string): void {
+    this.db.prepare("UPDATE agents SET joined_at = ? WHERE id = ?").run(now(), agentId);
+  }
+
+  /**
+   * When each live brain and worker last joined (`joined`), by id; one that never joined (a reserved worker before its
+   * claim) is not there.
+   */
+  joinTimes(): Map<string, number> {
+    const rows = this.db.prepare(`SELECT id, joined_at AS joinedAt FROM agents WHERE joined_at IS NOT NULL AND role IN ('brain','worker')
+      AND removed_at IS NULL AND archived_at IS NULL`).all() as Array<{ id: string; joinedAt: number }>;
+    return new Map(rows.map(row => [row.id, Number(row.joinedAt)]));
   }
 
   /** Issues a new session key and fences the previous session's waits and receipts in the same commit. */

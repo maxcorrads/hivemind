@@ -273,6 +273,35 @@ private func notices(_ revision: String, _ items: [(String, String)], active: [S
     #expect(presenter.withdrawn == [["prompt:a:100"]], "answered: its notification goes")
   }
 
+  @Test func aLaunchNoAgentJoinedFromIsLearnedAtStartNotifiedOncePerLaunchAndWithdrawnOnceItJoins() async throws {
+    let http = NeedsYouHTTPFake(secret: secret)
+    let presenter = Presenter()
+    let sut = NeedsYouNotices(server: { self.server() }, http: http, presenter: presenter)
+    // Its id names the session exactly: its host (none on this Mac), its name and its creation time.
+    let here = "unjoined:/hm-alpha-new-1@1800000000000"
+    let remote = "unjoined:4f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f/hm-alpha-forge@1800000060000"
+    #expect(NeedsYouNotice.isValidID(here) && NeedsYouNotice.isValidID(remote))
+    #expect(NeedsYouNotice.kind(of: here) == .unjoined && NeedsYouNotice.kind(of: remote) == .unjoined)
+    // The server knows it from this app's session list only: until it has one, its silence proves nothing; what waits
+    // once it has is learned, not notified.
+    await http.answer(200, notices("u1.1", [], sessionsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    await http.answer(200, notices("u1.2", [(here, "A new agent has not joined · Alpha")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.isEmpty, "a launch that had not joined when the list arrived is not new")
+    await http.answer(200, notices("u1.3", [(here, "A new agent has not joined · Alpha"), (remote, "Forge has not joined · Alpha")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == [remote])
+    // The broker reads why, and the text changes: the same launch, no second notification.
+    await http.answer(200, notices("u1.4", [(here, "A new agent has not joined · Alpha"), (remote, "Forge has not joined · Alpha, login")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == [remote], "once per launch")
+    // It joins: its notification goes.
+    await http.answer(200, notices("u1.5", [(here, "A new agent has not joined · Alpha")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn == [[remote]])
+  }
+
   @Test func aFinishedJobIsNotifiedOncePerFinishAndWithdrawnWhenSeenOrClosed() async throws {
     let http = NeedsYouHTTPFake(secret: secret)
     let current = Box<LauncherService.Server?>(server())

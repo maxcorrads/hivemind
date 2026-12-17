@@ -48,6 +48,8 @@ many items of the kind fell in each group:
 | Disconnected sessions | Needs you lists the session (its threshold passed) | | The agent reconnects or the session ends | The agent was archived or removed; you raised the threshold; a restart | `needs_you_episodes` |
 | Host problems | Needs you lists the host (after its grace period) | | The host is fine again | You removed the host; a restart | `needs_you_episodes`, over all projects only |
 
+A launch no agent joined from ([Not joined](needs-you.md#not-joined)) is listed in Needs you but not recorded here.
+
 Questions and the authorization requests that reach you wait for you alone, so they are in the first table only. An
 authorization request the rules leave to a brain is that brain's until it escalates: one the brain decided, or that
 still waits for it, never reached Needs you, and is counted under [Authorization requests](#authorization-requests)

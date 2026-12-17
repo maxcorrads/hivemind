@@ -1668,3 +1668,45 @@ test("mounted app: an agent waiting at a prompt in its terminal is listed with t
   await ui.deliver();
   await ui.until(() => !card(), "the item leaves");
 });
+
+test("mounted app: a launch no agent joined from is listed with why, Open terminal shows that very session, and a join takes it away", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "needs-you-unjoined-ui-"));
+  const hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 });
+  const started = Math.floor((Date.now() - 10 * 60_000) / 1000) * 1000;
+  const session = { name: "hm-acme-new-1", createdAt: started };
+  hive.terminalSessions.replace({ sessions: [{ ...session, project: "acme", agent: null }] });
+  hive.needsYou.recordPromptChecks({ results: [], unjoined: [{ session, state: "login", rule: "login.not-logged-in",
+    text: "⎿ Not logged in · Please run /login", at: Date.now() }] });
+  const ui = await mount(t, hive, "#/needs-you", dir);
+  const card = () => ui.host.querySelector('main.desk article[aria-label="Not joined: A new agent"]');
+  await ui.until(() => Boolean(card()), "the view loads");
+  assert.equal(card()!.querySelector("h3")!.textContent, "A new agent has not joined");
+  assert.match(card()!.textContent!, /Its terminal shows a login problem:/);
+  assert.equal(card()!.querySelector(".needs-you-prompt")!.textContent, "⎿ Not logged in · Please run /login");
+  assert.match(card()!.textContent!, /Read on its screen · Session hm-acme-new-1/);
+  assert.ok(ui.button("Not joined"), "a filter chip of its own");
+  assert.equal(ui.button("Open agent", card()!), undefined, "a new agent's launch has no agent to open");
+  assert.equal(ui.button("Wake up", card()!), undefined, "nothing is typed from here");
+  assert.equal(ui.button("Open terminal", card()!)!.disabled, true, "no broker yet");
+  assert.match(card()!.textContent!, /Open terminal: Hivemind Server's terminal broker is not connected/);
+
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  await ui.fromApp({ type: "sessions", items: [{ ...session, project: "acme", agent: null, alive: true, attached: 0 }] });
+  assert.equal(ui.button("Open terminal", card()!)!.disabled, false);
+  assert.ok(ui.button("Open terminal", card()!)!.classList.contains("btn-primary"), "its one primary action");
+  await ui.click("Open terminal", card()!);
+  const sheet = () => ui.host.querySelector('[role="dialog"][aria-label="Terminals"]');
+  await ui.until(() => Boolean(sheet()), "the Terminals sheet opens");
+  assert.equal(sheet()!.querySelector(".sheet-head code")!.textContent, "hm-acme-new-1", "on that session");
+  await act(async () => (sheet()!.querySelector('button[aria-label="Close dialog"]') as HTMLButtonElement | null)?.click());
+  await ui.settle();
+  // A session made again under the name is another one: Open terminal never shows it in this one's place.
+  await ui.fromApp({ type: "sessions", items: [{ ...session, createdAt: started + 1_000, project: "acme", agent: null, alive: true, attached: 0 }] });
+  assert.equal(ui.button("Open terminal", card()!)!.disabled, true);
+
+  // An agent joins from it at last: the card leaves.
+  hive.identity.join({ role: "worker", seniority: "mid", terminalSession: "hm-acme-new-1" });
+  hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => !card(), "the item leaves");
+});

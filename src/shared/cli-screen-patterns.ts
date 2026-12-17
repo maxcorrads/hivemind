@@ -2,7 +2,8 @@ import { z } from "zod";
 
 /**
  * The CLI screen patterns (docs/needs-you.md#screen-patterns): how Hivemind Server.app's broker reads a terminal of Codex
- * or Claude Code, for Wake up's readiness check and the prompt check of "Waiting at its terminal". The data lives in
+ * or Claude Code, for Wake up's readiness check and the prompt check of "Waiting at its terminal", and, with the login
+ * rules too, for the check of a launch no agent has joined from ("Not joined"). The data lives in
  * cli-screen-patterns.json beside this file, which the macOS build embeds (macos/Package.swift); the reading itself is
  * Swift's (WakeScreen). This is the file's shape, and the shape of the fixtures in cli-screen-fixtures/, which the Swift
  * tests read with the patterns and the TypeScript tests check here.
@@ -28,8 +29,8 @@ export const screenPatternsSchema = z.object({
   optionSeparators: z.array(z.string().min(1)).min(1),
   words: z.array(z.object({
     id,
-    kind: z.enum(["prompt", "busy", "footer"]),
-    cli: z.array(z.enum(["claude", "codex"])).min(1),
+    kind: z.enum(["prompt", "busy", "footer", "login"]),
+    cli: z.array(z.enum(["claude", "codex", "cursor"])).min(1),
     texts: z.array(z.string().min(1).refine(text => text === text.toLowerCase(), { message: "lowercase" })).min(1),
     about: z.string().min(1),
   }).strict()).min(1),
@@ -46,7 +47,8 @@ export const SCREEN_READINESS = ["ready", "prompt", "busy", "unknown"] as const;
 
 /**
  * One fixture (macos/Sources/HivemindKit/ScreenFixture.swift writes them from Hivemind Server's Debug menu): the bottom
- * lines of a pane, redacted, and what the patterns of version `patterns` decided, with a prompt's words for a prompt.
+ * lines of a pane, redacted, and what the patterns of version `patterns` decided, with a prompt's words for a prompt,
+ * and the login problem the screen shows (`login`: the rule of its lowest line and the words of its lines), if any.
  */
 export const screenFixtureSchema = z.object({
   fixture: z.literal(1),
@@ -56,6 +58,7 @@ export const screenFixtureSchema = z.object({
     readiness: z.enum(SCREEN_READINESS),
     rule: id,
     text: z.string().min(1).optional(),
+    login: z.object({ rule: id, text: z.string().min(1) }).strict().optional(),
   }).strict(),
   screen: z.array(z.string()),
 }).strict();

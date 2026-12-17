@@ -1,16 +1,17 @@
 import Foundation
 
 // The CLI screen patterns (docs/needs-you.md#screen-patterns): the words and characters by which WakeScreen reads a
-// pane of Codex or Claude Code. They are data, in src/shared/cli-screen-patterns.json, which the build embeds
+// pane of Codex or Claude Code, and the login problems a CLI shows before it joins (read for a launch no agent has joined
+// from only). They are data, in src/shared/cli-screen-patterns.json, which the build embeds
 // (Package.swift, `.embedInCode`): the same file the tests and the fixtures in src/shared/cli-screen-fixtures read. The
 // reading itself (where the composer is, what is below it) stays in WakeScreen.
 
 /// One version of the patterns.
 public struct CLIScreenPatterns: Decodable, Equatable, Sendable {
-  /// A word rule: any of its texts anywhere in a line (lowercased) makes the line a prompt's, a running turn's or an
-  /// idle composer's footer.
+  /// A word rule: any of its texts anywhere in a line (lowercased) makes the line a prompt's, a running turn's, an
+  /// idle composer's footer, or a login problem's (`login`: read for a launch that has not joined, never for readiness).
   public struct Words: Decodable, Equatable, Sendable {
-    public enum Kind: String, Decodable, Sendable { case prompt, busy, footer }
+    public enum Kind: String, Decodable, Sendable { case prompt, busy, footer, login }
     public let id: String
     public let kind: Kind
     public let texts: [String]

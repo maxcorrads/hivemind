@@ -45,12 +45,15 @@ cookies and agent bearer tokens:
   of: both for [Needs you](needs-you.md#what-serverapp-reports), sent by
   `SessionReportService` and `NeedsYouNotices` after the instance proof.
 - `GET /api/launcher/prompt-checks` names, once a minute, the agents whose panes
-  the broker reads for a prompt, and `PUT /api/launcher/prompts` (a 128 KiB body)
-  takes what it read: for [Waiting at its terminal](needs-you.md#waiting-at-its-terminal),
-  sent by `PromptWatchService` after the instance proof. The broker's
-  `checkPrompt` reads a pane as Wake up does, by the same
-  [screen patterns](needs-you.md#screen-patterns), types nothing, and reads a
-  session at most once a minute; its log names the rule that decided. The
+  the broker reads for a prompt and, apart (`unjoined`), the sessions no agent
+  has joined from, and `PUT /api/launcher/prompts` (a 128 KiB body) takes what it
+  read: for [Waiting at its terminal](needs-you.md#waiting-at-its-terminal) and
+  [Not joined](needs-you.md#not-joined), sent by `PromptWatchService` after the
+  instance proof. The broker's `checkPrompt` reads a pane as Wake up does, by the
+  same [screen patterns](needs-you.md#screen-patterns), types nothing, and reads a
+  session at most once a minute; its log names the rule that decided.
+  `checkLaunch` reads a session no agent has joined from the same way, with the
+  login rules too, also when only a shell is left in it. The
   Debug menu's **Save Screen as Test Fixture** reads a pane the same way and
   saves it redacted.
 - `GET /api/launcher/pull-requests` lists the [pull request watches](pull-requests.md) to read, and
@@ -326,7 +329,8 @@ speaks. The broker answers with `min(client, broker)`, or with
 | `sessions.subscribe` | none | `sessions` now, and again after each change |
 | `sessions.unsubscribe` | none | none |
 | `launch` | `launches`: 1–24 of `{project, agent, title, cwd, command, session?, environment?, account?, host?}` | `launched` |
-| `attach` | `session` name, `cols` 2–1000, `rows` 1–500 | `attached`, then `output`… until `exit` |
+| `attach` | `session` name, `cols` 2–1000, `rows` 1–500 | `attached`, then `output`… until `exit`. An `attach` with `createdAt` or `host` is refused (`bad-message`): those name one exact session, which only `attach.exact` attaches. |
+| `attach.exact` | `session` name, `cols`, `rows`, `createdAt` (Unix ms), `host`? (a host id) | As `attach`, of that exact session only: Open terminal of [Needs you](needs-you.md)'s cards and the agent panel. The broker lists its host (or this Mac) afresh and answers `no-such-session`, attaching nothing, when the session of that name has another creation time, is dead or is gone; a host whose list fails now is refused (`internal`). It then attaches by name, so a session made again under the name between that list and the attach would pass. A broker older than this request answers `unknown-type` and attaches nothing. |
 | `input` | `stream` int ≥1, `data` base64 (1 B–64 KiB decoded) | none |
 | `resize` | `stream`, `cols`, `rows` | none |
 | `detach` | `stream` | `exit` |
@@ -411,7 +415,7 @@ Error codes (`BrokerErrorCode`):
 | Connections at once | 32 |
 | `hello` deadline | 5 s |
 | Session list poll | every 2 s (`tmux list-sessions`) while any connection subscribes, every 15 s otherwise (for the menu's count), and at once after a launch, kill or stream change; `sessions` is pushed only when the list changed |
-| Waiting requests | `sessions.list`, `sessions.subscribe`, `sessions.unsubscribe`, `launch`, `attach`, `attach.command`, `kill`, `kill.exact` and `wake` run one at a time per connection, in order, at most 64 waiting; more get `error internal`. `launch`es also run one at a time across all connections. `input`, `resize` and `detach` never wait behind them. |
+| Waiting requests | `sessions.list`, `sessions.subscribe`, `sessions.unsubscribe`, `launch`, `attach`, `attach.exact`, `attach.command`, `kill`, `kill.exact` and `wake` run one at a time per connection, in order, at most 64 waiting; more get `error internal`. `launch`es also run one at a time across all connections. `input`, `resize` and `detach` never wait behind them. |
 | Output batching | PTY output is gathered for about 16 ms, then sent in `output` messages of at most 64 KiB |
 | Backpressure | When a connection's unsent bytes exceed 1 MiB, the broker stops reading that connection's PTYs, and resumes below 256 KiB. tmux keeps the session's scrollback meanwhile, so nothing the agent prints is lost. A client with more than about 9 MiB unsent (1 MiB plus two maximal lines) is closed. |
 | Input | A PTY queues at most 1 MiB of input it has not read yet; `input` beyond that gets `error internal` with its `stream`. |
@@ -873,7 +877,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | --- | --- | --- |
 | `terminal-launch` | `id`?, `launches`: `[{project, agent, title, cwd?, command, session?, environment?, account?, host?, profile?}]`, `openInTerminal` boolean | `agent` is null for a new agent; `host` is a remote host's id ([Launch](remote-hosts.md#launch)), and with `openInTerminal` a launch on a host opens its window with the broker's `attach.command` line; `session` is the agent's `terminalSession` on resume. `environment` follows the broker's rules ([Launch environment](#launch-environment)), and a message with anything off in it is dropped whole. `cwd` may be `~` or `~/…`, or absent for home; the app expands it. With `openInTerminal`, the app then opens a Terminal.app window attached to each session the broker returned, even if the page has moved on. At most 1 per second per window. |
 | `terminal-open` | `session` | Opens Terminal.app attached to a running session (the app checks with `sessions.list` first; a [remote host](remote-hosts.md#sessions-and-terminals)'s session runs the broker's `attach.command` line). No answer on success. At most 1 per second per window. |
-| `terminal-attach` | `id`?, `session`, `cols`, `rows` | Until `terminal-attached`, the page holds the viewer's resizes (the latest size) and keys (in order, at most 64 KiB, the oldest dropped beyond), and sends them once attached; held keys are discarded if the attach fails or the viewer leaves first |
+| `terminal-attach` | `id`?, `session`, `cols`, `rows`, `expect`? `{host, createdAt}` | Until `terminal-attached`, the page holds the viewer's resizes (the latest size) and keys (in order, at most 64 KiB, the oldest dropped beyond), and sends them once attached; held keys are discarded if the attach fails or the viewer leaves first. With `expect` (exactly `host`, null for this Mac, and `createdAt`, as the page saw the session listed; anything else drops the message), the app sends the broker `attach.exact`: a terminal opened from a card shows that session or none, also when it attaches again after a lost stream; an older Hivemind Server.app's `unknown-type` becomes "Hivemind Server.app is too old to show exactly this session: update it, or open the session from the Terminals sheet". A row of the Terminals sheet attaches by name. |
 | `terminal-input` | `stream`, `data` base64 ≤64 KiB | `encodeTerminalInput` splits a paste into chunks |
 | `terminal-resize` | `stream`, `cols`, `rows` | |
 | `terminal-detach` | `stream` | |

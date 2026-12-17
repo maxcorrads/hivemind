@@ -1,0 +1,35 @@
+{
+  "expect": {
+    "login": {
+      "rule": "login.not-logged-in",
+      "text": "⎿ Not logged in · Please run /login\nNot logged in · run /login"
+    },
+    "readiness": "unknown",
+    "rule": "composer.unrecognized"
+  },
+  "fixture": 1,
+  "note": "Claude Code 2.1 that cannot read its login (a config folder without one, as with a locked keychain on a remote host) answered the launch prompt with an error and waits at its input box: a login problem. Its input box starts with ❯ and a no-break space, which the patterns do not take for a composer, so the launch prompt's line above is taken for one: unknown, and Wake up types nothing.",
+  "patterns": 3,
+  "screen": [
+    "",
+    "❯ Call the Hivemind join tool now.",
+    "  ⎿  Not logged in · Please run /login",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "                                                                        Not logged in · run /login",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ Once fixed, resend your message",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ⏵⏵ auto mode on (shift+tab to cycle)"
+  ]
+}

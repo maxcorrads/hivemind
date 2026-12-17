@@ -27,6 +27,7 @@ const { createTerminalHub, resetTerminalHub, terminalBlocker, HELD_INPUT_BYTES, 
   TerminalRequestError } = terminal;
 const { TerminalView, TerminalPanel } = await import("./TerminalView.tsx");
 const { SessionsSheet, sessionOwner } = await import("./SessionsSheet.tsx");
+const { useTerminalFor } = await import("./session-actions.tsx");
 const { AgentList } = await import("./AgentList.tsx");
 const { ChannelDesk } = await import("./ChannelDesk.tsx");
 const { api } = await import("./api.ts");
@@ -1145,6 +1146,89 @@ test("the sessions sheet can open straight on one session, and goes back to that
   assert.match(view.host.querySelector(".sheet-head p")?.textContent ?? "", /^Acme · 2 sessions/);
   assert.equal(rowsOf(view.host)[0]!.getAttribute("aria-current"), "true");
   assert.ok(view.host.querySelector('[aria-label="Open hm-acme-atlas in Terminal"]'), "Terminal.app in Hivemind.app");
+});
+
+test("a sheet opened on an exact session attaches to it only, also after a lost stream, never to one made since under its name", async () => {
+  installBridge();
+  const fake = fakeScreen();
+  const created = 1_700_000_000_000;
+  const atlas = agent("a1", "Atlas", { terminalSession: "hm-acme-atlas" });
+  const view = await mount(() => <SessionsSheet agents={[atlas]} projects={[project]} onClose={() => {}} loadScreen={fake.load}
+    initialSession={{ name: "hm-acme-atlas", host: null, createdAt: created }} />);
+  const phase = () => view.host.querySelector(".term")?.getAttribute("data-phase");
+  await fromApp(connected);
+  await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { createdAt: created })] });
+  await flush();
+  const [first] = sent("terminal-attach");
+  assert.deepEqual({ ...first, id: undefined }, { type: "terminal-attach", id: undefined, session: "hm-acme-atlas", cols: 100, rows: 30,
+    expect: { host: null, createdAt: created } }, "the broker checks it is still that session");
+  // The session was made again under its name after the page's last list: the broker refuses, and nothing is shown.
+  await fromApp({ type: "terminal-error", id: first!.id, code: "no-such-session",
+    message: "hm-acme-atlas is no longer the session you opened; nothing was attached", stream: null });
+  assert.equal(phase(), "error");
+  assert.match(view.host.querySelector("[role=alert]")?.textContent ?? "", /no longer the session you opened/);
+  assert.equal(sent("terminal-attach").length, 1, "never attached again by name");
+
+  // Reconnect on request: the same exact session, attached; then the broker connection drops.
+  await act(async () => { (view.host.querySelector(".term-note button") as unknown as HTMLButtonElement).click(); });
+  await flush();
+  const second = sent("terminal-attach")[1]!;
+  assert.deepEqual(second.expect, { host: null, createdAt: created });
+  await fromApp({ type: "terminal-attached", id: second.id, stream: 3, session: "hm-acme-atlas" });
+  assert.equal(phase(), "live");
+  await fromApp({ type: "terminal-status", tmux: "unknown", broker: "connecting" });
+  assert.equal(phase(), "reconnecting");
+  // Back, with another session under its name: not that one, so the view goes rather than attach to it.
+  await fromApp(connected);
+  await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { createdAt: created + 5_000 })] });
+  await settle();
+  assert.equal(sent("terminal-attach").length, 2, "nothing attached to the replacement");
+  assert.equal(view.host.querySelector(".term"), null);
+  assert.match(view.host.textContent ?? "", /hm-acme-atlas is another session now: the one opened here ended\./);
+  // Its own session listed again (a list that had missed it): shown again, exactly that one.
+  await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { createdAt: created })] });
+  await settle();
+  assert.deepEqual(sent("terminal-attach").map(message => message.expect), [1, 2, 3].map(() => ({ host: null, createdAt: created })));
+
+  // From the list, a row shows the session its name holds now, by name.
+  await act(async () => { (view.host.querySelector('[aria-label="All sessions"]') as unknown as HTMLButtonElement).click(); });
+  await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { createdAt: created + 5_000 })] });
+  await act(async () => { (view.host.querySelector('[aria-label="Open hm-acme-atlas"]') as unknown as HTMLButtonElement).click(); });
+  await flush();
+  assert.equal(sent("terminal-attach").length, 4);
+  assert.equal(sent("terminal-attach").at(-1)!.expect, undefined);
+});
+
+test("Open terminal of a card hands the sheet the exact session it names, which its terminal attaches to and no other", async () => {
+  installBridge();
+  const fake = fakeScreen();
+  const created = 1_700_000_000_000;
+  const expected = { name: "hm-acme-new-1", host: null, createdAt: created };
+  function Card() {
+    const terminals = terminal.useTerminalState();
+    const [open, show] = useTerminalFor({ terminals, expected, listedExact: terminals.sessions?.some(item => item.createdAt === created) ?? false });
+    return <>
+      <button type="button" onClick={() => show(expected.name)}>Open terminal</button>
+      {open && <SessionsSheet agents={[]} projects={[project]} project="acme" initialSession={open} loadScreen={fake.load} onClose={() => show(null)} />}
+    </>;
+  }
+  const view = await mount(() => <Card />);
+  await fromApp(connected);
+  await fromApp({ type: "sessions", items: [session("hm-acme-new-1", { createdAt: created })] });
+  await act(async () => { (Array.from(view.host.querySelectorAll("button")).find(item => item.textContent === "Open terminal") as unknown as HTMLButtonElement).click(); });
+  await flush();
+  assert.deepEqual(sent("terminal-attach").map(message => [message.session, message.expect]), [["hm-acme-new-1", { host: null, createdAt: created }]]);
+});
+
+test("the panel of an exact session says when another one holds its name", async () => {
+  installBridge();
+  const created = 1_700_000_000_000;
+  const view = await mount(() => <TerminalPanel session="hm-acme-atlas" expect={{ host: null, createdAt: created }} loadScreen={fakeScreen().load} />);
+  await fromApp(connected);
+  await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { createdAt: created + 1_000 })] });
+  await flush();
+  assert.equal(sent("terminal-attach").length, 0, "nothing attached to the session made since");
+  assert.match(view.host.textContent ?? "", /hm-acme-atlas is another session now: the one opened here ended\./);
 });
 
 test("a touch key tap keeps the focus in the terminal", async () => {

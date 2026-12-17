@@ -1,0 +1,18 @@
+{
+  "expect": {
+    "readiness": "unknown",
+    "rule": "composer.none"
+  },
+  "fixture": 1,
+  "note": "A shell whose history shows a login that works (`codex login status`) and a command that logs information: no login problem, though the words of a login are on screen.",
+  "patterns": 3,
+  "screen": [
+    "user@host project % codex login status",
+    "Logged in using ChatGPT",
+    "user@host project % cursor-agent status",
+    "Logged in as user@example.com",
+    "user@host project % npm run serve -- --help",
+    "  --verbose   to log information about each request",
+    "user@host project % "
+  ]
+}
