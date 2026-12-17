@@ -4,7 +4,7 @@ import { APPROVE_LABEL, AUTHORIZATION_ACTION_NOUNS, isCatalogAction, type Author
 import {
   DISCONNECTED_AFTER_HOURS, doneOutcome, noticeText, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouAgentTask, type NeedsYouBlocked,
   type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouPrompt, type NeedsYouQuestion, type NeedsYouSettings,
-  type NeedsYouStalled,
+  type NeedsYouStalled, type NeedsYouUnjoined,
   type NeedsYouView,
 } from "../src/shared/needs-you.ts";
 import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS } from "../src/shared/permission-profiles.ts";
@@ -13,7 +13,7 @@ import type { WakeUpOutcome } from "../src/shared/supervision.ts";
 import { BLOCK_REASON_LABELS } from "../src/shared/tasks.ts";
 import type { Agent, Message, Project, QueueEstimate } from "../src/shared/types.ts";
 import { useNow } from "./AccountUsage.tsx";
-import { AgentActionBar, type AgentAction } from "./AgentActions.tsx";
+import { AGENT_ACTION_LABELS, AgentActionBar, type AgentAction } from "./AgentActions.tsx";
 import { STATE_LABEL } from "./agent-runtime.ts";
 import { api } from "./api.ts";
 import { reasonOf } from "./error-text.ts";
@@ -23,8 +23,8 @@ import { QuestionCard, focusFollows, type AnswerOptions, type DecisionKeys } fro
 import { Elapsed, RelativeTime } from "./RelativeTime.tsx";
 import { RuleChangeLine, type RuleNotice, type RulePrefill, type RuleProject } from "./RuleShortcuts.tsx";
 import {
-  disconnectedPresence, promptPresence, SessionActionConfirm, sessionActionBar, sessionKey, stalledPresence, useSessionActions,
-  useTerminalFor,
+  disconnectedPresence, exactTerminalBlocker, listsExactly, promptPresence, SessionActionConfirm, sessionActionBar, sessionKey,
+  stalledPresence, useSessionActions, useTerminalFor,
 } from "./session-actions.tsx";
 import { SessionsSheet } from "./SessionsSheet.tsx";
 import { StickyScope, useStickyState } from "./sticky-state.tsx";
@@ -111,10 +111,10 @@ function loadOrder(): NeedsYouOrder {
 }
 
 /** What a filter chip picks: one kind of item, authorization requests apart from other question sets. */
-export type NeedsYouKind = "authorization" | "question" | "blocked" | "stalled" | "prompt" | "disconnected" | "host";
+export type NeedsYouKind = "authorization" | "question" | "blocked" | "stalled" | "prompt" | "unjoined" | "disconnected" | "host";
 export type NeedsYouFilter = "all" | NeedsYouKind;
 const FILTERS: Array<[NeedsYouKind, string]> = [["authorization", "Authorizations"], ["question", "Questions"], ["blocked", "Blocked"],
-  ["stalled", "Not listening"], ["prompt", "At a prompt"], ["disconnected", "Disconnected"], ["host", "Hosts"]];
+  ["stalled", "Not listening"], ["prompt", "At a prompt"], ["unjoined", "Not joined"], ["disconnected", "Disconnected"], ["host", "Hosts"]];
 
 export function itemKind(item: NeedsYouItem): NeedsYouKind {
   return item.kind === "question" ? questionKind(item.message) : item.kind;
@@ -231,7 +231,8 @@ export function needsYouHeadline(view: NeedsYouView | null, now: number): string
 /**
  * Needs you (docs/needs-you.md): what waits for Human in every project, with what runs there. Blocked tasks with what
  * their worker needs, question sets answered on the card, agents that are not listening or wait at a prompt in their
- * terminal, sessions still open whose agent left long ago, and remote hosts with a problem. Each has its one-click action; the server computes the list,
+ * terminal, launches no agent joined from, sessions still open whose agent left long ago, and remote hosts with a
+ * problem. Each has its one-click action; the server computes the list,
  * this view only shows it, and a new revision announced by the stream reloads it. What a card holds (a draft answer, a
  * request in flight, a confirmation, a pause) is kept by the item's identity, so changing the order or a filter, which
  * mounts the cards again, loses none of it.
@@ -787,6 +788,7 @@ function ItemCard({ item, ...props }: { item: NeedsYouItem } & CardProps) {
   if (item.kind === "blocked") return <BlockedCard item={item} {...props} />;
   if (item.kind === "stalled") return <StalledCard item={item} {...props} />;
   if (item.kind === "prompt") return <PromptCard item={item} {...props} />;
+  if (item.kind === "unjoined") return <UnjoinedCard item={item} {...props} />;
   return <DisconnectedCard item={item} {...props} />;
 }
 
@@ -1057,6 +1059,48 @@ function PromptCard({ item, agents, projects, project, onResume, onOpenAgent }: 
     <SessionActionConfirm actions={actions} agent={agent} />
     {actions.message && <p role="status" className="needs-you-meta">{actions.message}</p>}
     {terminal && <SessionsSheet agents={agents} projects={projects} project={agent.project ?? null} initialSession={terminal}
+      onClose={() => setTerminal(null)} />}
+  </article>;
+}
+
+/** Why a launch has not joined, as the broker read it on its screen, in the card's words. */
+function unjoinedWhy(item: NeedsYouUnjoined): string {
+  switch (item.reason?.state) {
+    case "login": return "Its terminal shows a login problem:";
+    case "prompt": return "Its terminal shows a prompt:";
+    case "exited": return "Its CLI exited: only a shell is left in its session.";
+    default: return "Its session started, but nothing joined from it. Open its terminal to see why.";
+  }
+}
+
+/**
+ * A launch no agent has joined from (docs/needs-you.md#not-joined): its CLI stopped before it joined (not logged in, a
+ * prompt, an exit), so its agent was never online and nothing else says so. The card names the exact session and when
+ * it started, and why, when the broker read it on its screen. Open terminal, its one primary action, shows that session,
+ * to see or fix it there, or end it from the Terminals sheet; Open agent opens the agent the launch was for, when it had
+ * one (a new agent's had none). Nothing is typed from here.
+ */
+function UnjoinedCard({ item, agents, projects, group, project, onOpenAgent }: { item: NeedsYouUnjoined } & CardProps) {
+  const terminals = useTerminalState();
+  const agent = item.agent ? agents.find(entry => entry.id === item.agent!.id) ?? item.agent : null;
+  const expected = { name: item.session.name, host: item.session.host?.id ?? null, createdAt: item.session.createdAt };
+  const [terminal, setTerminal] = useTerminalFor({ terminals, expected, listedExact: listsExactly(terminals, item.session) });
+  const who = agent?.name ?? "A new agent";
+  const bar: AgentAction[] = [
+    { id: "terminal", label: AGENT_ACTION_LABELS.terminal, primary: true, blocked: exactTerminalBlocker(terminals, item.session),
+      hint: "See why it has not joined", onClick: () => setTerminal(item.session.name) },
+    ...(agent ? [{ id: "open", label: AGENT_ACTION_LABELS.open, onClick: () => onOpenAgent(agent) }] : []),
+  ];
+  const reason = item.reason;
+  return <article className="needs-you-card tone-warn" aria-label={`Not joined: ${who}`} {...queued(item.id)}>
+    <CardTop tone="warn" kind="Not joined" project={project}>started <RelativeTime at={item.since} /></CardTop>
+    <h3>{who} has not joined</h3>
+    <p className="needs-you-needed">{unjoinedWhy(item)}</p>
+    {reason && reason.state !== "exited" && <blockquote className="needs-you-prompt">{reason.text}</blockquote>}
+    <p className="needs-you-meta">{reason ? "Read on its screen · " : ""}Session {item.session.name}
+      {item.session.host ? ` on ${item.session.host.label}` : ""}</p>
+    <AgentActionBar actions={bar} className="needs-you-actions" />
+    {terminal && <SessionsSheet agents={agents} projects={projects} project={group.project.slug} initialSession={terminal}
       onClose={() => setTerminal(null)} />}
   </article>;
 }

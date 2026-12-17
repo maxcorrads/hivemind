@@ -1,0 +1,18 @@
+{
+  "expect": {
+    "login": {
+      "rule": "login.log-in",
+      "text": "Press any key to log in..."
+    },
+    "readiness": "unknown",
+    "rule": "composer.none"
+  },
+  "fixture": 1,
+  "note": "Cursor's agent CLI started with no login: it waits for a key to log in (its version line left out). No composer, and a login problem.",
+  "patterns": 3,
+  "screen": [
+    "                                               Cursor Agent",
+    "",
+    "                                               Press any key to log in..."
+  ]
+}

@@ -272,7 +272,8 @@ test("launcher channel: the checks and the results go over the signed channel on
   f.beat(start + PROMPT_CHECK_QUIET_MS);
   const asked = await f.signed("GET", "/api/launcher/prompt-checks");
   assert.equal(asked.status, 200);
-  assert.deepEqual(await asked.json(), { checks: [{ agentId: f.worker.agent.id, session: { name: "hm-alpha-forge", createdAt: 5 } }] });
+  assert.deepEqual(await asked.json(), { checks: [{ agentId: f.worker.agent.id, session: { name: "hm-alpha-forge", createdAt: 5 } }],
+    unjoined: [] });
   const before = f.hive.needsYou.summary();
   assert.equal((await f.signed("PUT", "/api/launcher/prompts", { results: [f.result()] })).status, 200);
   assert.notEqual(f.hive.needsYou.summary().revision, before.revision, "the view moved on");

@@ -16,11 +16,14 @@ public struct ScreenFixture: Codable, Equatable, Sendable {
     public var rule: String
     /// A prompt's words (WakeScreen.promptText), for a prompt only.
     public var text: String?
+    /// The login problem the screen shows (WakeScreen.login), whatever its readiness; nil when none.
+    public var login: ScreenLogin?
 
-    public init(readiness: String, rule: String, text: String? = nil) {
+    public init(readiness: String, rule: String, text: String? = nil, login: ScreenLogin? = nil) {
       self.readiness = readiness
       self.rule = rule
       self.text = text
+      self.login = login
     }
   }
 
@@ -50,7 +53,8 @@ public struct ScreenFixture: Codable, Equatable, Sendable {
               note: "Saved from Hivemind Server's Debug menu on \(day). Say what the screen shows, check expect, and check that "
                 + "nothing private is left.",
               expect: Expect(readiness: decision.readiness.rawValue, rule: decision.rule,
-                             text: decision.readiness == .prompt ? WakeScreen.promptText(shown, patterns: patterns) : nil),
+                             text: decision.readiness == .prompt ? WakeScreen.promptText(shown, patterns: patterns) : nil,
+                             login: WakeScreen.login(shown, patterns: patterns)),
               screen: lines)
   }
 

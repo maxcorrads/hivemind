@@ -203,6 +203,7 @@ sharing a VPN connection with another machine this way.
 | A line says *not logged in* or *another account* | Log in that home on the remote Mac with the command shown, to the same account as here, then **Prepare**. |
 | An agent says its Hivemind tools are missing | It started while the MCP was still connecting: tell it to call `join` again, or resume it. |
 | Cursor: "Your macOS login keychain is locked" | `security unlock-keychain` on the remote Mac, then retry. |
+| Needs you lists an agent as **Not joined**, its terminal showing "Not logged in · Please run /login" | Claude on the remote Mac cannot read its login: it keeps it in the login keychain, which an SSH session finds locked, as Cursor's; or that home was never logged in there. `security unlock-keychain ~/Library/Keychains/login.keychain-db` on the remote Mac (or log the home in), then stop the session from **Open terminal**'s sheet and launch again. |
 | Git or a CLI cannot reach an internal server | It needs the [SOCKS forward](#6-reach-private-networks-through-the-control-mac) and the control Mac on its VPN. |
 | It works in your SSH session but an agent gets an HTML `403 Forbidden` | The agent's login shell finds the CLI itself instead of the proxied wrapper: put `~/.local/bin` first in `~/.zshenv` and `~/.zprofile` too. |
 

@@ -5,7 +5,7 @@ import { stopTarget, type ExpectedSession } from "./agent-runtime.ts";
 import { api } from "./api.ts";
 import { reasonOf } from "./error-text.ts";
 import { useStickyState } from "./sticky-state.tsx";
-import { terminalHub, useTerminalState } from "./use-terminal.ts";
+import { terminalHub, useTerminalState, type TerminalState } from "./use-terminal.ts";
 
 /**
  * The agent actions on a session (docs/needs-you.md#agent-actions), one implementation for Needs you's cards and the agent
@@ -48,6 +48,23 @@ async function destinationProblem(host: { id: string; label: string } | null): P
   const known = (await api.hosts()).hosts.find(entry => entry.id === host.id);
   return known?.online ? null : `${host.label} is ${known ? "offline" : "no longer one of Hivemind Server's hosts"}: ` +
     "nothing was stopped. Retry the host first, or stop the session and launch the agent elsewhere.";
+}
+
+/** The broker lists exactly `session` running: the same host, name and creation time. */
+export function listsExactly(terminals: Pick<TerminalState, "sessions">, session: ActionSession | null): boolean {
+  return Boolean(session && session.createdAt !== null && (terminals.sessions ?? []).some(entry => entry.name === session.name &&
+    (entry.host ?? null) === (session.host?.id ?? null) && entry.createdAt === session.createdAt && entry.alive));
+}
+
+/**
+ * Why `session` cannot be shown in a terminal now: no app, no broker, the broker does not list exactly it running, or it
+ * lists another live session of its name too (the Terminals sheet attaches by name). Null when it can.
+ */
+export function exactTerminalBlocker(terminals: TerminalState, session: ActionSession): string | null {
+  const where = session.host ? ` on ${session.host.label}` : "";
+  const namesakes = (terminals.sessions ?? []).filter(entry => entry.name === session.name && entry.alive).length;
+  return brokerReason(terminals) ?? (!listsExactly(terminals, session) ? SESSION_REASONS.notListed(`${session.name}${where}`)
+    : namesakes > 1 ? SESSION_REASONS.namesake(session.name) : null);
 }
 
 /** The key under which a session's actions keep their state across a card mounted again. */
@@ -104,16 +121,11 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
   const listedRunning = Boolean(session && sessions.some(entry => entry.name === session.name &&
     (entry.host ?? null) === (session.host?.id ?? null) && entry.alive));
   /** The broker lists exactly this session running: the same host, name and creation time. */
-  const listedExact = Boolean(expected && sessions.some(entry => entry.name === expected.name &&
-    (entry.host ?? null) === expected.host && entry.createdAt === expected.createdAt && entry.alive));
-  /** Live sessions of this name on any host: the Terminals sheet attaches by name, so it needs this one to be the only one. */
-  const namesakes = session ? sessions.filter(entry => entry.name === session.name && entry.alive).length : 0;
+  const listedExact = listsExactly(terminals, session);
   const where = session?.host ? ` on ${session.host.label}` : "";
   const ended = gone(agent) ? SESSION_REASONS.gone(agent) : null;
   /** Why the exact session cannot be shown in a terminal. */
-  const terminalBlocker = ended ?? (!session ? SESSION_REASONS.noSession(agent.name) : brokerReason(terminals)
-    ?? (!listedExact ? SESSION_REASONS.notListed(`${session.name}${where}`)
-      : namesakes > 1 ? SESSION_REASONS.namesake(session.name) : null));
+  const terminalBlocker = ended ?? (!session ? SESSION_REASONS.noSession(agent.name) : exactTerminalBlocker(terminals, session));
   /** Listed with only the broker's estimate of its creation time: nothing may act on its exact identity yet (#481). */
   const provisional = Boolean(expected && sessions.some(entry => entry.name === expected.name &&
     (entry.host ?? null) === expected.host && entry.createdAt === expected.createdAt && entry.alive && entry.provisional));
@@ -228,7 +240,8 @@ export function sessionActionBar(actions: SessionActions, agent: Agent, { onTerm
  * it opened) is the only live session of its name the broker lists: the sheet attaches by name, so a session that ended,
  * was replaced under the same name, or got a namesake closes it, and nothing typed there reaches another session.
  */
-export function useTerminalFor(actions: SessionActions): [string | null, (session: string | null) => void] {
+export function useTerminalFor(actions: Pick<SessionActions, "terminals" | "expected" | "listedExact">):
+  [string | null, (session: string | null) => void] {
   const [open, setOpen] = useState<ExpectedSession | null>(null);
   const { sessions, broker } = actions.terminals;
   const known = broker === "connected" && sessions !== null;

@@ -1,0 +1,30 @@
+{
+  "expect": {
+    "login": {
+      "rule": "login.sign-in",
+      "text": "> 1. Sign in with ChatGPT\n2. Sign in with Device Code"
+    },
+    "readiness": "prompt",
+    "rule": "menu.pointer-number",
+    "text": "Choose how you want to use Codex.\n> 1. Sign in with ChatGPT\nUsage included with Plus, Pro, Business, and Enterprise plans\n2. Sign in with Device Code\nSign in from another device with a one-time code\n3. Sign in another way\nUse an API key or another provider\nPress enter to continue"
+  },
+  "fixture": 1,
+  "note": "Codex 0.178 started with a CODEX_HOME that has no login: its sign-in screen, a menu, in place of the launch prompt's turn.",
+  "patterns": 3,
+  "screen": [
+    "  Welcome to Codex, OpenAI's command-line coding agent",
+    "",
+    "  Choose how you want to use Codex.",
+    "",
+    "> 1. Sign in with ChatGPT",
+    "     Usage included with Plus, Pro, Business, and Enterprise plans",
+    "",
+    "  2. Sign in with Device Code",
+    "     Sign in from another device with a one-time code",
+    "",
+    "  3. Sign in another way",
+    "     Use an API key or another provider",
+    "",
+    "  Press enter to continue"
+  ]
+}

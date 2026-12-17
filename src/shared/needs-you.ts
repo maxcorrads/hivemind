@@ -144,7 +144,27 @@ export type NeedsYouPrompt = {
   queued: number;
   session: { name: string; host: { id: string; label: string } | null; createdAt: number } | null;
 };
-export type NeedsYouItem = NeedsYouBlocked | NeedsYouQuestion | NeedsYouDisconnected | NeedsYouStalled | NeedsYouPrompt;
+/**
+ * A session the broker lists for a project whose launch no agent has joined from (docs/needs-you.md#not-joined): its
+ * CLI stopped before it joined (not logged in, a prompt, an exit), so the agent was never online and nothing else says
+ * so. `since` is when tmux created the session; `agent` the agent its launch was for (a reserved worker, or an agent
+ * resumed), null for a new agent; `session` the exact session, as a stalled agent's is; `reason` what the broker last
+ * read on its screen that says why, or null when it read nothing telling yet.
+ */
+export type NeedsYouUnjoined = {
+  kind: "unjoined"; id: string; since: number;
+  agent: Agent | null;
+  session: { name: string; host: { id: string; label: string } | null; createdAt: number };
+  reason: UnjoinedReason | null;
+};
+/**
+ * Why a launch has not joined, as the broker read it on its screen: a login problem (`login`, the CLI's own words), a
+ * prompt (`prompt`, its words), or a CLI that exited and left its shell (`exited`, no words).
+ */
+export type UnjoinedReason = { state: "login" | "prompt"; text: string } | { state: "exited"; text: null };
+/** A session no agent has joined from is listed once it is this old. */
+export const UNJOINED_AFTER_MS = 5 * MINUTE_MS;
+export type NeedsYouItem = NeedsYouBlocked | NeedsYouQuestion | NeedsYouDisconnected | NeedsYouStalled | NeedsYouPrompt | NeedsYouUnjoined;
 
 /** Where a prompt's words come from: Claude Code's hook through the MCP process, or the broker's read of the screen. */
 export type PromptSource = "hook" | "screen";
@@ -187,23 +207,43 @@ const checkedSession = z.object({
 
 /** One agent whose pane Server.app's broker should read (`GET /api/launcher/prompt-checks`). */
 export type PromptCheck = { agentId: string; session: z.infer<typeof checkedSession> };
+/**
+ * One session no agent has joined from, whose pane the broker should read for why (`GET /api/launcher/prompt-checks`,
+ * `unjoined`; docs/needs-you.md#not-joined).
+ */
+export type UnjoinedCheck = { session: z.infer<typeof checkedSession> };
+/** The answer of `GET /api/launcher/prompt-checks`: at most PROMPT_CHECK_LIMIT of each. */
+export type PromptChecks = { checks: PromptCheck[]; unjoined: UnjoinedCheck[] };
+
+const ruleId = z.string().regex(/^[a-z0-9.-]{1,64}$/);
+const readAt = z.number().int().nonnegative().safe();
 
 /**
  * What the broker found (`PUT /api/launcher/prompts`): per agent and the exact session it read, `prompt` with its words,
  * `clear` (no prompt: the CLI waits at its composer, runs a turn, or exited) or `unknown`; the rule of the screen
- * patterns that decided; and when it read the pane (Unix ms).
+ * patterns that decided; and when it read the pane (Unix ms). `unjoined`, only when the server asked for such reads:
+ * per session no agent has joined from, `login` (a login problem, with its words), `prompt` (with its words), `exited`
+ * (only a shell is left), `clear` or `unknown`.
  */
 export const promptCheckResultsSchema = z.object({
   results: z.array(z.object({
     agentId: z.string().regex(/^[A-Za-z0-9-]{1,64}$/),
     session: checkedSession,
     state: z.enum(["prompt", "clear", "unknown"]),
-    rule: z.string().regex(/^[a-z0-9.-]{1,64}$/),
+    rule: ruleId,
     text: z.string().max(8 * PROMPT_TEXT_MAX).optional(),
-    at: z.number().int().nonnegative().safe(),
+    at: readAt,
   }).strict()).max(PROMPT_CHECK_LIMIT * 2),
+  unjoined: z.array(z.object({
+    session: checkedSession,
+    state: z.enum(["login", "prompt", "exited", "clear", "unknown"]),
+    rule: ruleId,
+    text: z.string().max(8 * PROMPT_TEXT_MAX).optional(),
+    at: readAt,
+  }).strict()).max(PROMPT_CHECK_LIMIT * 2).optional(),
 }).strict();
 export type PromptCheckResult = z.infer<typeof promptCheckResultsSchema>["results"][number];
+export type UnjoinedCheckResult = NonNullable<z.infer<typeof promptCheckResultsSchema>["unjoined"]>[number];
 
 /**
  * A finished job (docs/needs-you.md#finished-jobs): done or cancelled, and its finish not seen yet.

@@ -99,6 +99,82 @@ struct BrokerPromptCheckTests {
   }
 }
 
+/// Claude Code that cannot read its login, after the launch prompt (src/shared/cli-screen-fixtures/claude-not-logged-in.json).
+private let notLoggedInScreen = """
+  ❯ Call the Hivemind join tool now.
+    ⎿  Not logged in · Please run /login
+
+                                                                          Not logged in · run /login
+  ──────────────────────────────────────────────────────────────────────────────
+  ❯ Once fixed, resend your message
+  ──────────────────────────────────────────────────────────────────────────────
+    ⏵⏵ auto mode on (shift+tab to cycle)
+  """
+
+/// Codex with no login: its sign-in menu (src/shared/cli-screen-fixtures/codex-sign-in.json, shortened).
+private let signInScreen = """
+    Choose how you want to use Codex.
+
+  > 1. Sign in with ChatGPT
+    2. Sign in with Device Code
+    3. Sign in another way
+
+    Press enter to continue
+  """
+
+// The launch check of a session no agent has joined from (docs/needs-you.md#not-joined): the same reads as the prompt
+// check, and the login rules too, also on what a CLI that exited left on screen.
+@MainActor
+struct BrokerLaunchCheckTests {
+  private func harness() async -> (BrokerHarness, BrokerSessionExpectation) {
+    let h = BrokerHarness()
+    h.tmux.add("hm-acme-atlas", agent: nil)
+    await h.start()
+    return (h, BrokerSessionExpectation(host: nil, createdAt: Int64(h.tmux.sessions["hm-acme-atlas"]!.created) * 1000))
+  }
+
+  /// One check a minute later than the last, so the rate limit lets it through.
+  private func check(_ h: BrokerHarness, _ expect: BrokerSessionExpectation) async -> LaunchCheckOutcome {
+    h.scheduler.clock = h.scheduler.clock.addingTimeInterval(PromptCheck.minInterval)
+    return await h.broker.checkLaunch(atlas, expect: expect)
+  }
+
+  @Test func aLaunchThatHasNotJoinedSaysWhyAsFarAsItsScreenTellsAndNothingIsEverTyped() async {
+    let (h, expect) = await harness()
+    h.tmux.sessions["hm-acme-atlas"]!.command = "claude"
+    h.tmux.sessions["hm-acme-atlas"]!.screen = notLoggedInScreen
+    #expect(await check(h, expect) == .login(text: "⎿ Not logged in · Please run /login\nNot logged in · run /login", rule: "login.not-logged-in"))
+    #expect(h.logs.contains("[broker] launch check of hm-acme-atlas: login (rule login.not-logged-in, patterns v\(CLIScreenPatterns.current.version))"))
+    #expect(!h.logs.contains { $0.contains("/login") }, "the log names the rule, never the screen")
+    #expect(await h.broker.checkPrompt(atlas, expect: expect) == .unknown(rule: "check.rate-limited"),
+            "one read a minute per session, whichever check asks")
+    // A sign-in menu: a prompt whose words say it all.
+    h.tmux.sessions["hm-acme-atlas"]!.command = "codex"
+    h.tmux.sessions["hm-acme-atlas"]!.screen = signInScreen
+    #expect(await check(h, expect) == .login(text: "Choose how you want to use Codex.\n> 1. Sign in with ChatGPT\n2. Sign in with Device Code\n" +
+      "3. Sign in another way\nPress enter to continue", rule: "login.sign-in"))
+    h.tmux.sessions["hm-acme-atlas"]!.screen = permissionScreen
+    #expect(await check(h, expect) == .prompt(text: "Bash command\nnpm publish\nDo you want to proceed?\n❯ 1. Yes\n" +
+      "2. Yes, and don't ask again for npm commands\n3. No, and tell Claude what to do differently (esc)", rule: "prompt.do-you-want"))
+    // The CLI exited: what it said last is still on screen above the shell.
+    h.tmux.sessions["hm-acme-atlas"]!.command = "-zsh"
+    h.tmux.sessions["hm-acme-atlas"]!.screen = "Log in first with `cursor-agent login`, then retry.\nme@mac acme % "
+    #expect(await check(h, expect) == .login(text: "Log in first with `cursor-agent login`, then retry.", rule: "login.log-in"))
+    h.tmux.sessions["hm-acme-atlas"]!.screen = "zsh: command not found: claude\nme@mac acme % "
+    #expect(await check(h, expect) == .exited(rule: "pane.shell"))
+    h.tmux.sessions["hm-acme-atlas"]!.command = "codex"
+    h.tmux.sessions["hm-acme-atlas"]!.screen = nil
+    #expect(await check(h, expect) == .clear(rule: "footer.context-left"), "at its composer: nothing says why")
+    h.tmux.sessions["hm-acme-atlas"]!.inMode = true
+    #expect(await check(h, expect) == .unknown(rule: "pane.copy-mode"))
+    h.tmux.sessions["hm-acme-atlas"]!.inMode = false
+    #expect(await check(h, BrokerSessionExpectation(host: nil, createdAt: expect.createdAt - 1000)) == .unknown(rule: "session.changed"))
+    #expect(await check(h, BrokerSessionExpectation(host: "20000000-0000-4000-8000-000000000001", createdAt: expect.createdAt))
+            == .unknown(rule: "host.unreachable"))
+    #expect(h.tmux.calls("set-buffer").isEmpty && h.tmux.calls("if-shell").isEmpty && h.tmux.calls("send-keys").isEmpty, "never typed")
+  }
+}
+
 /// The server's side of the round: its instance proof, the checks it answers, and the results it takes.
 private actor PromptHTTPFake: LauncherHTTP {
   let secret: InstanceSecret
@@ -177,6 +253,43 @@ struct PromptWatchServiceTests {
     #expect(results[0]["rule"] as? String == "prompt.do-you-want" && results[0]["at"] as? Int == 1_700_000_100_000)
     #expect((results[1]["session"] as? [String: Any])?["host"] as? String == host)
     #expect(results[1]["state"] as? String == "clear" && results[1]["text"] == nil)
+  }
+
+  @Test func aRoundReadsTheSessionsNoAgentJoinedFromApartAndReportsThemApart() async throws {
+    let http = PromptHTTPFake(secret: secret)
+    await http.answer(#"""
+      {"checks":[{"agentId":"a1","session":{"name":"hm-acme-atlas","createdAt":1700000000000}}],
+       "unjoined":[{"session":{"name":"hm-acme-new-1","createdAt":1700000002000}},
+                   {"session":{"name":"hm-acme-new-2","host":"../etc","createdAt":5}},
+                   {"session":{"name":"hm-acme-new-3","createdAt":6}}]}
+      """#)
+    let asked = Asked()
+    let current = server
+    let watch = PromptWatchService(server: { current }, check: { _, _ in .clear(rule: "composer.box") }, checkLaunch: { session, expect in
+      asked.checks.append("\(session)@\(expect.createdAt)")
+      return session.rawValue == "hm-acme-new-1" ? .login(text: "Not logged in · run /login", rule: "login.not-logged-in")
+        : .unknown(rule: "check.rate-limited")
+    }, http: http, now: { Date(timeIntervalSince1970: 1_700_000_300) })
+    try await watch.roundOnce()
+    #expect(asked.checks == ["hm-acme-new-1@1700000002000", "hm-acme-new-3@6"], "a malformed host is never read")
+    let posts = await http.recorded(PromptWatchService.resultsPath)
+    let body = try JSONSerialization.jsonObject(with: posts[0].httpBody!) as! [String: [[String: Any]]]
+    #expect(body["results"]!.map { $0["agentId"] as? String } == ["a1"])
+    let unjoined = body["unjoined"]!
+    #expect(unjoined.count == 1 && (unjoined[0]["session"] as? [String: Any])?["name"] as? String == "hm-acme-new-1")
+    #expect(unjoined[0]["state"] as? String == "login" && unjoined[0]["rule"] as? String == "login.not-logged-in")
+    #expect(unjoined[0]["text"] as? String == "Not logged in · run /login" && unjoined[0]["at"] as? Int == 1_700_000_300_000)
+
+    // A server that names none (an older one), or a round without the broker's launch check: no `unjoined` in the body.
+    await http.answer(#"{"checks":[{"agentId":"a1","session":{"name":"hm-acme-atlas","createdAt":1}}]}"#)
+    try await watch.roundOnce()
+    await http.answer(#"{"checks":[],"unjoined":[{"session":{"name":"hm-acme-new-1","createdAt":1}}]}"#)
+    let older = PromptWatchService(server: { current }, check: { _, _ in .clear(rule: "composer.box") }, http: http)
+    try await older.roundOnce()
+    let all = await http.recorded(PromptWatchService.resultsPath)
+    #expect(all.count == 2, "nothing read, nothing reported")
+    let second = try JSONSerialization.jsonObject(with: all[1].httpBody!) as! [String: Any]
+    #expect(second["unjoined"] == nil && (second["results"] as? [[String: Any]])?.count == 1)
   }
 
   @Test func aResultIsDatedWhenItsReadBeganNotWhenItEnded() async throws {

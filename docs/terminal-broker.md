@@ -45,12 +45,15 @@ cookies and agent bearer tokens:
   of: both for [Needs you](needs-you.md#what-serverapp-reports), sent by
   `SessionReportService` and `NeedsYouNotices` after the instance proof.
 - `GET /api/launcher/prompt-checks` names, once a minute, the agents whose panes
-  the broker reads for a prompt, and `PUT /api/launcher/prompts` (a 128 KiB body)
-  takes what it read: for [Waiting at its terminal](needs-you.md#waiting-at-its-terminal),
-  sent by `PromptWatchService` after the instance proof. The broker's
-  `checkPrompt` reads a pane as Wake up does, by the same
-  [screen patterns](needs-you.md#screen-patterns), types nothing, and reads a
-  session at most once a minute; its log names the rule that decided. The
+  the broker reads for a prompt and, apart (`unjoined`), the sessions no agent
+  has joined from, and `PUT /api/launcher/prompts` (a 128 KiB body) takes what it
+  read: for [Waiting at its terminal](needs-you.md#waiting-at-its-terminal) and
+  [Not joined](needs-you.md#not-joined), sent by `PromptWatchService` after the
+  instance proof. The broker's `checkPrompt` reads a pane as Wake up does, by the
+  same [screen patterns](needs-you.md#screen-patterns), types nothing, and reads a
+  session at most once a minute; its log names the rule that decided.
+  `checkLaunch` reads a session no agent has joined from the same way, with the
+  login rules too, also when only a shell is left in it. The
   Debug menu's **Save Screen as Test Fixture** reads a pane the same way and
   saves it redacted.
 - `GET /api/launcher/pull-requests` lists the [pull request watches](pull-requests.md) to read, and

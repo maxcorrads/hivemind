@@ -41,6 +41,18 @@ public struct WakeDecision: Equatable, Sendable {
   }
 }
 
+/// A login problem a CLI shows on screen (docs/needs-you.md#not-joined): the login rule of the lowest line that shows
+/// one, and the words of every such line, plain text, one screen line per line.
+public struct ScreenLogin: Codable, Equatable, Sendable {
+  public let rule: String
+  public let text: String
+
+  public init(rule: String, text: String) {
+    self.rule = rule
+    self.text = text
+  }
+}
+
 /// Reads a captured pane (`capture-pane -p`, the visible screen) of Codex or Claude Code with the screen patterns
 /// (CLIScreenPatterns). Conservative on purpose: what it does not recognize is `unknown`, and a word of a prompt
 /// anywhere near the composer is a prompt.
@@ -75,6 +87,13 @@ public enum WakeScreen {
   public static func promptText(_ screen: String, patterns: CLIScreenPatterns = .current) -> String? {
     ScreenReader.reader(for: patterns).promptText(screen)
   }
+
+  /// The login problem the bottom of `screen` shows, by the login rules, anywhere in those lines; nil when none. Read for
+  /// a launch no agent has joined from only (docs/needs-you.md#not-joined): the conversation of an agent at work may well
+  /// quote such words, so they never decide a readiness.
+  public static func login(_ screen: String, patterns: CLIScreenPatterns = .current) -> ScreenLogin? {
+    ScreenReader.reader(for: patterns).login(screen)
+  }
 }
 
 /// The reading behind WakeScreen, with the patterns' characters and words at hand.
@@ -88,6 +107,7 @@ struct ScreenReader: Sendable {
   private let promptWords: [CLIScreenPatterns.Words]
   private let busyWords: [CLIScreenPatterns.Words]
   private let footerWords: [CLIScreenPatterns.Words]
+  private let loginWords: [CLIScreenPatterns.Words]
 
   nonisolated static let standard = ScreenReader(.current)
 
@@ -106,6 +126,7 @@ struct ScreenReader: Sendable {
     promptWords = patterns.words.filter { $0.kind == .prompt }
     busyWords = patterns.words.filter { $0.kind == .busy }
     footerWords = patterns.words.filter { $0.kind == .footer }
+    loginWords = patterns.words.filter { $0.kind == .login }
   }
 
   /// The pane's lines, trailing spaces and trailing blank lines dropped, the last `bottomLines` of them.
@@ -194,6 +215,24 @@ struct ScreenReader: Sendable {
       length += text.count + 1
     }
     return kept.isEmpty ? nil : kept.joined(separator: "\n")
+  }
+
+  func login(_ screen: String) -> ScreenLogin? {
+    var rule: String?
+    var kept: [String] = []
+    var length = 0
+    for line in bottom(screen) {
+      let lower = line.lowercased()
+      guard let words = loginWords.first(where: { $0.matches(lower) }) else { continue }
+      rule = words.id
+      // Any run of spaces, a no-break space too (Claude Code draws "⎿" and its error with one between), is one space.
+      let text = plain(line).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      guard !text.isEmpty, !kept.contains(text), kept.count < PromptCheck.maxLines, length + text.count <= PromptCheck.maxText else { continue }
+      kept.append(text)
+      length += text.count + 1
+    }
+    guard let rule, !kept.isEmpty else { return nil }
+    return ScreenLogin(rule: rule, text: kept.joined(separator: "\n"))
   }
 
   /// The lowest line that starts with a prompt character (after a box border), not a numbered menu option.
@@ -435,15 +474,30 @@ struct PaneReader {
 
   /// The pane's state and screen, refused unless it is still the target's, runs a CLI and is not scrolled back.
   func inspect(_ target: WakeTarget) async -> Inspection {
-    guard let read = await run(tmux.wakeInspect(target)) else { return .refused(.unreachable(place)) }
+    switch await read(target) {
+    case .failure(let why): return .refused(why)
+    case .success(let read): return read.shell ? .refused(.shell) : .screen(read.screen)
+    }
+  }
+
+  /// The pane's screen and whether only a shell runs in it (its CLI exited), refused unless it is still the target's and
+  /// not scrolled back. A launch check reads what a CLI left on screen when it exited (BrokerPromptCheck).
+  func read(_ target: WakeTarget) async -> Result<PaneRead, WakeRefusal> {
+    guard let read = await run(tmux.wakeInspect(target)) else { return .failure(.unreachable(place)) }
     let lines = read.stdout.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
     guard read.succeeded, let first = lines.first, let header = Header(String(first)), header.pane == target.pane,
           header.session == target.session.rawValue, header.createdSeconds == target.createdSeconds, !header.dead else {
-      return .refused(.changed)
+      return .failure(.changed)
     }
-    if header.inMode { return .refused(.scrolled) }
-    if Self.shells.contains(header.command.trimmingCharacters(in: CharacterSet(charactersIn: "-"))) { return .refused(.shell) }
-    return .screen(lines.count > 1 ? String(lines[1]) : "")
+    if header.inMode { return .failure(.scrolled) }
+    return .success(PaneRead(screen: lines.count > 1 ? String(lines[1]) : "",
+                             shell: Self.shells.contains(header.command.trimmingCharacters(in: CharacterSet(charactersIn: "-")))))
+  }
+
+  /// A pane's screen, and whether only a shell runs in it.
+  struct PaneRead {
+    let screen: String
+    let shell: Bool
   }
 
   /// One line of TmuxCommand.wakeHeader.

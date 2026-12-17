@@ -55,6 +55,7 @@ final class ServerMenuModel: ObservableObject {
   lazy var promptWatch = PromptWatchService(
     server: { [weak self] in self?.launcherServer },
     check: { [weak self] session, expect in await self?.terminals.inProcessBroker?.checkPrompt(session, expect: expect) },
+    checkLaunch: { [weak self] session, expect in await self?.terminals.inProcessBroker?.checkLaunch(session, expect: expect) },
     log: { [weak self] in self?.needsYouLogLine($0) })
   /// Pull request watches (docs/pull-requests.md): every 2 minutes, each watched pull request is read with the user's
   /// own gh and the read goes to the server, which tells the task thread what changed.

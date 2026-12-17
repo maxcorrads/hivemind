@@ -6,9 +6,10 @@ import {
   DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, doneOutcome, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT,
   NEEDS_YOU_AGENT_TASK_LIMIT, NEEDS_YOU_NOTICE_LIMIT, NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText,
   PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_LIMIT, PROMPT_CHECK_QUIET_MS, PROMPT_HOOK_CONFIRM_MS, promptCheckResultsSchema, promptWords,
-  sessionKey, type NeedsYouAgentTask, type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost,
+  sessionKey, UNJOINED_AFTER_MS, type NeedsYouAgentTask, type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost,
   type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices, type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary,
-  type NeedsYouView, type PromptCheck, type ReportedSession,
+  type NeedsYouView, type PromptChecks, type ReportedSession, type UnjoinedCheck, type UnjoinedCheckResult,
+  type UnjoinedReason,
 } from "../../shared/needs-you.ts";
 import {
   EPISODE_KINDS, WAKE_UP_REPORT_MAX_AGE_MS, wakeUpRecordSchema, type EpisodeKind, type EpisodeOutcome,
@@ -97,6 +98,16 @@ export class NeedsYouService {
   private readonly listedEpisodes = new Map<string, ListedEpisode>();
   /** The episodes this server listed that have left, with when and how, until a write records them. */
   private readonly leftEpisodes = new Map<string, ListedEpisode & { at: number; outcome: EpisodeOutcome }>();
+  /**
+   * The broker's sessions an agent was seen to have joined from (sessionIdentity), while the broker lists them: such a
+   * session is never listed as not joined afterwards, whatever its agent does since (it may join from another).
+   */
+  private readonly joinedSessions = new Set<string>();
+  /**
+   * The broker's last read of each session no agent has joined from (sessionIdentity): when it began, and what it says
+   * of why, while the session stays so (docs/needs-you.md#not-joined).
+   */
+  private readonly launchReads = new Map<string, { at: number; reason: UnjoinedReason | null }>();
 
   constructor(private readonly deps: NeedsYouDeps) {}
 
@@ -359,7 +370,8 @@ export class NeedsYouService {
       this.questions(human, groups, digest);
       const live = agents.filter(agent => agent.removedAt === undefined && agent.archivedAt === undefined);
       const match = this.matchSessions(live);
-      this.disconnected(live, groups, settings, at, match, byWorker);
+      const unjoined = this.unjoined(live, groups, at, match);
+      this.disconnected(live, groups, settings, at, match, byWorker, unjoined);
       const bound = new Set<string>();
       const prompted = this.prompts(live, groups, at, match, bound);
       this.stalled(live, groups, settings, at, match, prompted, bound);
@@ -457,23 +469,79 @@ export class NeedsYouService {
    * unclaimed session launched for its project and name stands in for it, as in the Sessions sheet. A label the broker
    * contradicts claims nothing, so it never hides the session from the agent it was launched for. The card names the
    * open tasks the agent works on, those a brain delegated and reviews, and the mail queued for it (as exactly as the
-   * inbox counts it), to decide whether to resume it.
+   * inbox counts it), to decide whether to resume it. A session listed as not joined (`unjoined`, by sessionIdentity)
+   * is that, not a disconnected agent's: it started after the agent was last heard from.
    */
   private disconnected(live: Agent[], groups: Map<string, NeedsYouProject>, settings: NeedsYouSettings, at: number,
-    match: SessionMatch | null, byWorker: TasksByWorker): void {
+    match: SessionMatch | null, byWorker: TasksByWorker, unjoined: Set<string>): void {
     if (!match) return;
     for (const agent of live) {
       if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || !agent.projectId ||
         at - agent.lastSeenAt < settings.disconnectedAfterMs) continue;
       const group = groups.get(agent.projectId);
       const session = agentSession(agent, match);
-      if (!group || !session) continue;
+      if (!group || !session || unjoined.has(sessionIdentity(session))) continue;
       const own = byWorker.get(agent.id) ?? [];
       group.items.push({ kind: "disconnected", id: `disconnected:${agent.id}:${agent.lastSeenAt}`, since: agent.lastSeenAt, agent,
         session: shownSession(session, match),
         tasks: own.slice(0, NEEDS_YOU_AGENT_TASK_LIMIT).map(({ updatedAt: _updatedAt, ...task }) => task),
         moreTasks: Math.max(0, own.length - NEEDS_YOU_AGENT_TASK_LIMIT), queued: this.deps.delivery.queuedEstimate(agent.id) });
     }
+  }
+
+  /**
+   * Sessions whose launch no agent has joined from (docs/needs-you.md#not-joined), UNJOINED_AFTER_MS after tmux created
+   * them: the CLI stopped before its first call (not logged in, a prompt, an exit), so its agent was never online and
+   * nothing else lists it. Each is an item of its own (`unjoined:<host>/<name>@<created>`), with the agent its launch was
+   * for and what the broker last read on its screen. Gives the sessions listed, by sessionIdentity.
+   */
+  private unjoined(live: Agent[], groups: Map<string, NeedsYouProject>, at: number, match: SessionMatch | null): Set<string> {
+    const listed = new Set<string>();
+    if (!match) return listed;
+    const projects = new Map([...groups.values()].map(group => [group.project.slug, group.project.id]));
+    for (const { session, projectId, agent } of this.unjoinedSessions(live, match, projects, at, UNJOINED_AFTER_MS)) {
+      const group = groups.get(projectId);
+      if (!group) continue;
+      const identity = sessionIdentity(session);
+      listed.add(identity);
+      group.items.push({ kind: "unjoined", id: `unjoined:${sessionKey(session)}@${session.createdAt}`, since: session.createdAt, agent,
+        session: shownSession(session, match), reason: this.launchReads.get(identity)?.reason ?? null });
+    }
+    return listed;
+  }
+
+  /**
+   * The broker's sessions of a project of this hive (by their launch's project label) that no agent has joined from
+   * (`joinedFrom`), at least `age` old, each with the agent its launch recorded (null for a new agent). A session
+   * recorded for an agent the project does not have (removed, archived, unknown) is left out: nobody is to join from
+   * it. Remembers the sessions found joined, and forgets what it kept of the sessions the broker no longer lists.
+   */
+  private unjoinedSessions(live: Agent[], match: SessionMatch, projects: Map<string, string>, at: number, age: number):
+    Array<{ session: ReportedSession; projectId: string; agent: Agent | null }> {
+    const found: Array<{ session: ReportedSession; projectId: string; agent: Agent | null }> = [];
+    const present = new Set<string>();
+    const byProject = new Map<string, Agent[]>();
+    for (const agent of live) {
+      if (!agent.projectId || (agent.role !== "brain" && agent.role !== "worker")) continue;
+      const own = byProject.get(agent.projectId);
+      if (own) own.push(agent); else byProject.set(agent.projectId, [agent]);
+    }
+    for (const session of match.sessions) {
+      const identity = sessionIdentity(session);
+      present.add(identity);
+      const projectId = session.project === null ? undefined : projects.get(session.project);
+      if (projectId === undefined || this.joinedSessions.has(identity)) continue;
+      const own = byProject.get(projectId) ?? [];
+      const label = session.agent?.toLowerCase();
+      const agent = label === undefined ? null : own.find(entry => entry.name.toLowerCase() === label);
+      if (agent === undefined) continue;
+      if (joinedFrom(session, own, agent)) { this.joinedSessions.add(identity); continue; }
+      if (at - session.createdAt >= age) found.push({ session, projectId, agent });
+    }
+    for (const identity of this.joinedSessions) if (!present.has(identity)) this.joinedSessions.delete(identity);
+    for (const identity of this.launchReads.keys())
+      if (!present.has(identity) || this.joinedSessions.has(identity)) this.launchReads.delete(identity);
+    return found;
   }
 
   /**
@@ -550,11 +618,15 @@ export class NeedsYouService {
    * agent went quiet; none, no check). The hook's prompts to confirm first, then those never read, then the least
    * recently read, the quietest first among equals: at most PROMPT_CHECK_LIMIT, so every agent's turn comes. None
    * before Server.app reported its sessions.
+   *
+   * Apart (`unjoined`), the sessions no agent has joined from once they are PROMPT_CHECK_QUIET_MS old, so a card listed
+   * at UNJOINED_AFTER_MS says why already (docs/needs-you.md#not-joined): none read in the last PROMPT_CHECK_EVERY_MS,
+   * those never read first, then the least recently read, the oldest first among equals; at most PROMPT_CHECK_LIMIT.
    */
-  promptChecks(at = Date.now()): { checks: PromptCheck[] } {
+  promptChecks(at = Date.now()): PromptChecks {
     const live = this.liveAgents();
     const match = this.matchSessions(live);
-    if (!match) return { checks: [] };
+    if (!match) return { checks: [], unjoined: [] };
     const due = live.flatMap(agent => {
       const quiet = agent.projectId ? this.deps.activity.quiet(agent, at) : null;
       if (!quiet || (quiet.checkedAt !== null && at - quiet.checkedAt < PROMPT_CHECK_EVERY_MS)) return [];
@@ -568,7 +640,19 @@ export class NeedsYouService {
     });
     due.sort((a, b) => Number(b.confirm) - Number(a.confirm) || a.checkedAt - b.checkedAt || a.quietSince - b.quietSince ||
       a.check.agentId.localeCompare(b.check.agentId));
-    return { checks: due.slice(0, PROMPT_CHECK_LIMIT).map(entry => entry.check) };
+    const unjoined = this.unjoinedSessions(live, match, this.projectIds(), at, PROMPT_CHECK_QUIET_MS).flatMap(({ session }) => {
+      const read = this.launchReads.get(sessionIdentity(session));
+      if (read && at - read.at < PROMPT_CHECK_EVERY_MS) return [];
+      const check: UnjoinedCheck = { session: { name: session.name, ...(session.host ? { host: session.host } : {}), createdAt: session.createdAt } };
+      return [{ checkedAt: read?.at ?? -1, key: sessionIdentity(session), check }];
+    }).sort((a, b) => a.checkedAt - b.checkedAt || a.check.session.createdAt - b.check.session.createdAt || a.key.localeCompare(b.key));
+    return { checks: due.slice(0, PROMPT_CHECK_LIMIT).map(entry => entry.check),
+      unjoined: unjoined.slice(0, PROMPT_CHECK_LIMIT).map(entry => entry.check) };
+  }
+
+  /** Each project's id by its slug, as the broker's launch labels name projects. */
+  private projectIds(): Map<string, string> {
+    return new Map(this.deps.projects.listProjects().map(project => [project.slug, project.id]));
   }
 
   /**
@@ -576,12 +660,19 @@ export class NeedsYouService {
    * session `checkedSession` gives now (its host, name and creation time): one of another session, made since, another
    * agent's, or another than the one a listed prompt is bound to, says nothing about this agent. Each read is dated
    * when it began, at the latest now. Refused whole when it does not validate.
+   *
+   * The reads of sessions no agent has joined from (`unjoined`) count only for such a session, the very one (its host,
+   * name and creation time), and not before a read already taken (`recordLaunchRead`).
    */
   recordPromptChecks(raw: unknown, at = Date.now()): void {
-    const { results } = validated(promptCheckResultsSchema, raw);
+    const { results, unjoined = [] } = validated(promptCheckResultsSchema, raw);
     const live = this.liveAgents();
     const match = this.matchSessions(live);
     if (!match) return;
+    if (unjoined.length) {
+      const sessions = new Set(this.unjoinedSessions(live, match, this.projectIds(), at, 0).map(({ session }) => sessionIdentity(session)));
+      for (const read of unjoined) if (sessions.has(sessionIdentity(read.session))) this.recordLaunchRead(read, at);
+    }
     const agents = new Map(live.map(agent => [agent.id, agent]));
     for (const result of results) {
       const agent = agents.get(result.agentId);
@@ -593,6 +684,22 @@ export class NeedsYouService {
         Math.min(result.at, at), sessionIdentity(session));
     }
     this.refresh(at);
+  }
+
+  /**
+   * One read of a session no agent has joined from, dated when it began (at the latest `at`); one that began before the
+   * read already kept is dropped. A login problem or a prompt with its words, or a CLI that exited, says why; a read
+   * that found none (`clear`) says there is none now; one that could not tell (`unknown`, or a login or prompt without
+   * words) keeps what an earlier read said, and counts only as the session's latest read.
+   */
+  private recordLaunchRead(read: UnjoinedCheckResult, at: number): void {
+    const identity = sessionIdentity(read.session), began = Math.min(read.at, at), last = this.launchReads.get(identity);
+    if (last && began < last.at) return;
+    const text = read.state === "login" || read.state === "prompt" ? promptWords(read.text ?? "") : "";
+    const reason: UnjoinedReason | null = read.state === "exited" ? { state: "exited", text: null }
+      : (read.state === "login" || read.state === "prompt") && text ? { state: read.state, text }
+        : read.state === "clear" ? null : last?.reason ?? null;
+    this.launchReads.set(identity, { at: began, reason });
   }
 
   /**
@@ -699,8 +806,24 @@ function recorded(agent: Agent, sessions: ReportedSession[], claimed: Set<string
 }
 
 /** A session as an item binds it, and as a read of its pane counts: its host, name and creation time. */
-function sessionIdentity(session: ReportedSession): string {
+function sessionIdentity(session: { name: string; host?: string | null; createdAt: number }): string {
   return `${sessionKey(session)}@${session.createdAt}`;
+}
+
+/**
+ * Whether an agent of the session's project joined from `session` since tmux created it (docs/needs-you.md#not-joined),
+ * as far as Hivemind can tell, `agent` being the agent its launch recorded (null for a new agent): one that reported it
+ * on its last join and was heard from since; its agent, heard from since, when that agent reports no session (a CLI that
+ * does not pass the label on); or, for a new agent's launch, any agent that joined the project for the first time since
+ * (give or take a host's clock) reporting no session, which may well be the one it started. A doubt counts as a join:
+ * nothing is listed on a guess. The times compare the server's clock with the session's host's, so they hold no
+ * allowance where it would hide a relaunch that never joined: its agent was last heard from just before.
+ */
+function joinedFrom(session: ReportedSession, own: Agent[], agent: Agent | null): boolean {
+  if (own.some(entry => !entry.pending && entry.terminalSession === session.name && entry.lastSeenAt >= session.createdAt)) return true;
+  if (agent && !agent.pending && !agent.terminalSession && agent.lastSeenAt >= session.createdAt) return true;
+  return agent === null && own.some(entry => !entry.pending && !entry.terminalSession &&
+    entry.createdAt + SESSION_CLOCK_SKEW_MS >= session.createdAt);
 }
 
 /** `agent`'s session: the one its label names when the broker agrees, else the only unclaimed one recorded for it. */
@@ -738,6 +861,14 @@ function itemNotice(item: Exclude<NeedsYouItem, { kind: "question" }>, project: 
       body: noticeText(`${mail}, and it is not waiting for mail. Wake it up or resume it in Needs you.`, 240) };
   }
   const where = item.session.host ? ` on ${item.session.host.label}` : "";
+  if (item.kind === "unjoined") {
+    const reason = item.reason;
+    return { id: item.id, title: title(`${item.agent?.name ?? "A new agent"} has not joined`),
+      body: noticeText(reason?.state === "login" ? `Its terminal shows a login problem: ${reason.text}`
+        : reason?.state === "prompt" ? `Its terminal shows a prompt: ${reason.text}`
+          : reason?.state === "exited" ? `Its CLI exited in ${item.session.name}${where}: only a shell is left. Open its terminal in Needs you.`
+            : `Its session ${item.session.name}${where} started, but nothing joined from it. Open its terminal in Needs you.`, 240) };
+  }
   return { id: item.id, title: title(`${item.agent.name} is disconnected`),
     body: noticeText(`Its session ${item.session.name}${where} is still open. Resume or stop it in Needs you.`, 240) };
 }

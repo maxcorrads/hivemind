@@ -49,10 +49,11 @@ test("every fixture names a rule of the patterns that fits what it expects, and 
     assert.ok(kind, `${name}: ${fixture.expect.rule} is a rule of the patterns`);
     assert.ok(readinessOf[kind!]!.includes(fixture.expect.readiness), `${name}: a ${kind} rule cannot decide ${fixture.expect.readiness}`);
     assert.equal(fixture.expect.text !== undefined, fixture.expect.readiness === "prompt", `${name}: a prompt's words, for a prompt only`);
+    if (fixture.expect.login) assert.equal(kinds.get(fixture.expect.login.rule), "login", `${name}: a login problem is a login rule's`);
     assert.ok(fixture.patterns <= data.version, name);
     assert.ok(fixture.screen.length > 0 && fixture.screen.length <= data.bottomLines, `${name}: the bottom lines only`);
     // The screen, the prompt's words and the note alike; and the file's name is no session's.
-    const text = [...fixture.screen, fixture.expect.text ?? "", fixture.note].join("\n");
+    const text = [...fixture.screen, fixture.expect.text ?? "", fixture.expect.login?.text ?? "", fixture.note].join("\n");
     assert.doesNotMatch(text, /\/(?:Users|home)\/(?!user\b)[^/\s]+/, `${name}: no one's home folder`);
     assert.doesNotMatch(text, /[A-Za-z0-9._%+-]+@(?!example\.com)[A-Za-z0-9-]+\.[A-Za-z]{2,}/, `${name}: no address`);
     assert.doesNotMatch(text, /(?<![0-9.])(?!192\.0\.2\.)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])/, `${name}: no network address`);
@@ -60,4 +61,16 @@ test("every fixture names a rule of the patterns that fits what it expects, and 
     seen.add(fixture.expect.readiness);
   }
   assert.deepEqual([...seen].sort(), ["busy", "prompt", "ready", "unknown"], "every readiness has a fixture");
+  // The CLIs' login screens and errors (#536), each read as a login problem, whatever its readiness.
+  const logins = new Set(all.flatMap(([, fixture]) => fixture.expect.login ? [fixture.expect.login.rule] : []));
+  for (const rule of data.words.filter(entry => entry.kind === "login").map(entry => entry.id))
+    assert.ok(logins.has(rule), `${rule} has a fixture`);
+});
+
+test("login rules are read for a launch that has not joined only: they decide no readiness", () => {
+  const data = patterns();
+  const login = data.words.filter(rule => rule.kind === "login");
+  assert.ok(login.length >= 4);
+  for (const rule of login) assert.ok(rule.texts.every(text => !data.words.some(other => other.kind !== "login" &&
+    other.texts.some(word => word.includes(text) || text.includes(word)))), `${rule.id} shares no words with a prompt, a turn or a footer`);
 });
