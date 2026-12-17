@@ -7,10 +7,9 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
-import { HiveBus } from "./hive-events.ts";
 import { TemplateStatistics } from "./services/template-stats.ts";
 import { readValue, updateRows } from "./test-fixtures.ts";
-import { HiveError, type Agent } from "../shared/types.ts";
+import { HiveError, type Agent, type Message } from "../shared/types.ts";
 import { TEMPLATE_STATS_WINDOWS, type TemplateStats, type TemplateStatsMetrics, type TemplateStatsView } from "../shared/template-stats.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 
@@ -326,8 +325,7 @@ test("kept statistics follow every change: task events, a launch's dispatch, a r
   const f = fixture(t);
   const now = Date.now();
   // A new service has kept nothing: it reads every task, as the first request does.
-  const fresh = (window: string) => new TemplateStatistics({ storage: f.hive.storage, bus: new HiveBus(),
-    workerTemplates: f.hive.workerTemplates }).forProject(f.human, f.project.id, window, now);
+  const fresh = (window: string) => new TemplateStatistics(f.hive).forProject(f.human, f.project.id, window, now);
   const same = (after: string) => {
     for (const window of TEMPLATE_STATS_WINDOWS) {
       assert.deepEqual(f.hive.templateStats.forProject(f.human, f.project.id, window, now), fresh(window), `after ${after} (${window})`);
@@ -370,7 +368,7 @@ test("kept statistics follow every change: task events, a launch's dispatch, a r
   f.hive.workerTemplates.create(f.human, f.project.id, { slug: "gemini", spec: spec({ label: "Gemini", software: "gemini" }) });
   same("a new template");
 
-  // Inside a transaction, what it changed is not published yet: statistics read it all.
+  // Inside a transaction, which may still roll back what it changed, statistics read it all.
   const open = f.run("Open");
   same("another task");
   f.hive.storage.transaction(() => {
@@ -386,6 +384,65 @@ test("kept statistics follow every change: task events, a launch's dispatch, a r
   updateRows(other, "messages", { created_at: now - 40 * DAY }, { id: open.taskId });
   same("another connection's write");
   assert.deepEqual([f.of(f.stats("30d")).tasks, f.of(f.stats("all")).tasks], [2, 3]);
+});
+
+test("kept statistics see a committed change even when what its commit publishes fails, and before anything it publishes", t => {
+  const f = fixture(t);
+  const blocks = () => f.of(f.stats("all")).blocks.total;
+  const failing = f.run("Failing delivery");
+  failing.work({ type: "accept" });
+  assert.equal(blocks(), 0);
+  // The block commits, then delivering its message fails: the rest of that post-commit effect, the `task` event
+  // included, never runs.
+  const errors = t.mock.method(console, "error", () => {});
+  const publish = t.mock.method(f.hive.messages, "publishTaskMessage", () => { throw new Error("delivery failed"); });
+  failing.work({ type: "block", needed: "Docker is not installed on this machine" });
+  publish.mock.restore(); errors.mock.restore();
+  assert.equal(errors.mock.callCount(), 1, "the failed delivery is logged");
+  assert.equal(blocks(), 1, "the committed block counts");
+
+  // Whatever listens to what a commit publishes, in whatever order, reads statistics that include it: the message of
+  // a block, or the `task` event of the first of two tasks one transaction changed.
+  const other = f.run("Second task");
+  other.work({ type: "accept" });
+  const seen: Array<[string, number]> = [];
+  const onMessage = (message: Message) => { if (message.eventType === "blocker") seen.push(["message", blocks()]); };
+  const onTask = () => { seen.push(["task", blocks()]); };
+  f.hive.bus.on("message", onMessage).on("task", onTask);
+  t.after(() => { f.hive.bus.off("message", onMessage).off("task", onTask); });
+  f.hive.storage.transaction(() => {
+    failing.work({ type: "block", needed: "Which API version should I target?", reason: "decision" });
+    other.work({ type: "block", needed: "The sandbox refuses writes to the cache", reason: "permission" });
+  });
+  assert.deepEqual(seen, [["message", 3], ["task", 3], ["message", 3], ["task", 3]]);
+});
+
+test("kept statistics drop what a rolled-back transaction changed, and a task leaves a window with nothing written", t => {
+  const f = fixture(t);
+  const now = Date.now();
+  const kept = (window: string, at = now) => f.hive.templateStats.forProject(f.human, f.project.id, window, at);
+  const fresh = (window: string, at = now) => new TemplateStatistics(f.hive).forProject(f.human, f.project.id, window, at);
+  const same = (after: string, at = now) => {
+    for (const window of TEMPLATE_STATS_WINDOWS) assert.deepEqual(kept(window, at), fresh(window, at), `after ${after} (${window})`);
+  };
+  const task = f.run("Rolled back");
+  task.work({ type: "accept" });
+  f.assignedAgo(task.taskId, 29 * DAY);
+  same("a task given 29 days ago");
+
+  // A transaction reads statistics with its own block, then rolls back: neither the block nor that read stays.
+  assert.throws(() => f.hive.storage.transaction(() => {
+    task.work({ type: "block", needed: "Which API version should I target?", reason: "decision" });
+    assert.equal(f.of(kept("all")).blocks.total, 1, "the transaction's own block");
+    throw new Error("rolled back");
+  }), /rolled back/);
+  same("a rollback");
+  assert.equal(f.of(kept("all")).blocks.total, 0);
+
+  // Nothing is written for two days: the task, given 31 days ago by then, is no longer in the last 30.
+  const later = now + 2 * DAY;
+  same("two days", later);
+  assert.deepEqual([f.of(kept("30d", later)).tasks, f.of(kept("90d", later)).tasks, f.of(kept("30d")).tasks], [0, 1, 1]);
 });
 
 test("statistics are Human-only, check the window and are served over HTTP", async t => {

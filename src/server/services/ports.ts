@@ -10,6 +10,7 @@ import type { MessageService } from "./messages.ts";
 import type { LauncherQueue } from "../launcher-queue.ts";
 import type { WorkerOrchestration } from "./worker-orchestration.ts";
 import type { AuthorizationRuleService } from "./authorization.ts";
+import type { TemplateStatistics } from "./template-stats.ts";
 
 /**
  * Narrow interfaces the domain services (and the sub-stores) depend on instead of
@@ -110,6 +111,8 @@ export type TaskStoreDeps = TaskCoordinationDeps & ChannelScopes & Agents & Mess
     readonly archives: Pick<ChannelArchiveStore, "archived">;
     /** The project's authorization rules, copied into each contract sent (assign, revise). */
     readonly authorization: Pick<AuthorizationRuleService, "snapshot">;
+    /** Worker template statistics keep what they read of each task: told of each change inside its transaction. */
+    readonly templateStats?: Pick<TemplateStatistics, "taskChanged">;
   };
 export type ChannelArchiveDeps = Core & Channels<"getChannel" | "canSeeChannel"> & {
   readonly tasks: Pick<TaskStore, "control">;

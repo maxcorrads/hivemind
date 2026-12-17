@@ -266,13 +266,18 @@ gave them tasks (`idx_task_events_assignee`, migration 52) with their claim laun
 task (`task_event_task`), with the time of each event's message and, for a launch outcome, what that launch ran.
 
 The server reads a project's tasks whole at the first request, then keeps in memory what it read of each one, without
-the window (#539). A later request, in any window, reads the project's templates and only the tasks that changed since,
-from their own events (`task_event_task`); when none did, it reads no task history at all. A task changes with each of
-its task events, when its worker is removed from the hive (which cancels it) and when Hivemind Server.app starts its
-launch (which records the template again). The project's tasks are read whole again when its templates are no longer
-the same ones, after a project is deleted, and after another connection wrote to the database (`hivemind gc`, for
-example: SQLite's `data_version` tells); a restarted server starts with nothing kept. A request made inside another
-transaction reads everything and keeps nothing, as that transaction's changes are not published until it commits.
+the window (#539): its outcome, its reviews, its blocks counted by reason and the revision its workers ran. A later
+request, in any window, reads the project's templates and only the project's tasks that changed since, from their own
+events (`task_event_task`); when none did, it reads no task history at all. A task changes with each of its task
+events, when its worker is removed from the hive (which cancels it), and when a launch for it is requested or Hivemind
+Server.app starts it (which records the template again). The change is noted inside the transaction that makes it, so
+the next request sees it once committed, before anything that commit publishes and even if publishing it fails. The
+project's tasks are read whole again when its templates are no longer the same ones, after more than 1,000 of them
+changed, and after another connection wrote to the database (`hivemind gc`, for example: SQLite's `data_version`
+tells); a deleted project's are dropped, and a restarted server starts with nothing kept. At most 50,000 tasks are kept
+over every project: past that, the projects read least recently are dropped first, and a project with more tasks is
+read whole at each request. A request made inside another transaction reads everything and keeps nothing, as that
+transaction may still roll back what it changed.
 
 ## Permissions
 

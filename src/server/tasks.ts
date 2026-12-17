@@ -213,6 +213,7 @@ export class TaskStore {
       .run(task.id, task.channelId, task.workerId, task.dispatchSeq, task.receivedAt, JSON.stringify(task));
     this.db.prepare('INSERT INTO task_events(message_id, task_id, actor_id, request_id, request_hash, envelope) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, task.id, actor.id, requestId, hash, JSON.stringify(envelope));
+    this.deps.templateStats?.taskChanged(task.id);
     if (task.jobId) {
       if (!this.deps.jobs) throw new HiveError(500, 'Job store is unavailable');
       this.deps.jobs.syncForTask(task.id);
@@ -467,6 +468,7 @@ export class TaskStore {
       task.state = 'cancelled'; task.cancellation = { reason: `${agent.name} was removed from the hive`, at };
       task.revision++; task.updatedAt = at;
       this.db.prepare('UPDATE task_records SET snapshot=? WHERE id=?').run(JSON.stringify(task), row.id);
+      this.deps.templateStats?.taskChanged(row.id);
       if (task.jobId) this.deps.jobs?.syncForTask(task.id);
     }
     const unreviewed = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM task_records

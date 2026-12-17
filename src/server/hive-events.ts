@@ -110,11 +110,10 @@ export class TypedEmitter<Events extends EventMap> {
 }
 
 /**
- * Per-event listener budget for `Hive.bus`. Production peaks at two per event (the
- * running server's web socket fan-out and, once Human read worker template
- * statistics, what they keep: `task`, `launch-requests`, `project`); the rest is
- * headroom for tests that observe events. Node warns (MaxListenersExceededWarning)
- * past this, which is how a subscriber that is never removed on stop/reconnect shows up.
+ * Per-event listener budget for `Hive.bus`. Production peaks at one per event (the
+ * running server's web socket fan-out); the rest is headroom for tests that
+ * observe events. Node warns (MaxListenersExceededWarning) past this, which is how
+ * a subscriber that is never removed on stop/reconnect shows up.
  */
 export const HIVE_BUS_MAX_LISTENERS = 10;
 
