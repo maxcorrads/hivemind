@@ -31,13 +31,26 @@ some), `mentionCounts` (For you per project slug, the sum of its channels) and
 `mutedChannelIds`. One walk over the unread rows computes both per-channel
 counts and finds the newest unread For you messages (the first page of the
 Unread tab); the snapshot lists the channels once. The server keeps the last
-result with the read revision and the newest message it saw: while the
-revision stays, the next read state walks only the messages that arrived
-since and adds them in (a receipt, "Mark unread", "Mark all read",
-a mute, an archive, a settled task or a moved task thread moves the revision
-and walks everything again, as does a result older than a minute). Anything
-that changes an existing message's unread or For you state without a new
-message must move the read revision. Activity's every-entry page
+result, with every unread For you message in it, the read revision and the
+newest message it saw: while the revision stays, the next read state walks
+only the messages that arrived since and adds them in. Human's own read
+changes (a receipt, "Mark unread", "Mark all read", a mute) move the kept
+result along with the revision: the messages they read are taken out, those
+they made unread again are added in, and the next For you messages come up,
+with no walk. "Mark all read" writes its receipts in one statement and empties
+For you of the channels it marked; "Mark unread" of more than 200 messages
+deletes their receipts in one statement and leaves its channel for the next
+read state to walk again, so neither reads a long backlog out one message at a
+time. Any other change that moves the revision (an archive, a task
+that settles or reopens, a moved message, a DM Human joined) and a
+different set of channels walk again, each channel from its read floor: its
+oldest message that is neither Human's own nor has Human's receipt, as the
+last walk found it, since nothing older can count. Only a receipt that goes or
+a message moved to another channel can bring such a message below a floor, so
+either drops the floors ([migration 79](#migration-79)) and the next walk reads
+every channel from its start. The kept result does not expire. Anything that
+changes an existing message's unread or For you state without a new message
+must move the read revision. Activity's every-entry page
 in a project with a long history reads the latest 20,000 messages first, and
 every channel only when they do not hold the page: the result is the same.
 
@@ -167,6 +180,13 @@ no message body and no task snapshot. Triggers move the read revision on
 mutes, archives and settlement. See [Storage](storage-and-backup.md#schema-migrations)
 for its cost and how to go back.
 
+## Migration 79
+
+Migration 79 (`read_floors`, #538) adds `ui_read_revision.floor_revision` and
+moves it, with the read revision, when a read receipt is deleted and when a
+message moves to another channel, whoever moves it. The server keeps each
+channel's read floor only while it stays. See [Storage](storage-and-backup.md#schema-migrations).
+
 ## Jump to the latest unread message
 
 The badge beside a channel or direct conversation is a separate button. Click
@@ -250,4 +270,11 @@ anchors through automatic refresh and late reflow, paging during lookup, and
 empty/failed replacement lookups after pending/failed target loads. Tests use
 isolated fixtures, not real Human receipts. Mobile DM tests cover roots, replies
 and system messages; tab-switch tests cover repeated root and reply jumps from a
-DM's Terminal tab while preserving drafts.
+DM's Terminal tab while preserving drafts. The kept read state is checked
+against a walk from scratch, the channel counts and the Unread tab's pages
+after every step of random sequences of messages, reads, "Mark unread", "Mark
+all read", mutes, archives and settled tasks, and through sequences where
+"Mark unread" walks its channel again past a lower row limit
+(`src/server/read-state.test.ts`). "Mark all read" and "Mark unread" of a
+2,000-message backlog are checked to read only a bounded number of rows out of
+SQLite.

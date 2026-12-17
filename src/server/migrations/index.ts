@@ -55,6 +55,7 @@ import { questionSetsEscalated } from './question-sets-escalated.ts';
 import { authorizationBrainRuleState } from "./authorization-brain-rule-state.ts";
 import { questionSetsTask } from "./question-sets-task.ts";
 import { agentJoinedAt } from './agent-joined-at.ts';
+import { readFloors } from './read-floors.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -165,6 +166,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 76, name: "authorization_brain_rule_state", up: authorizationBrainRuleState },
   { version: 77, name: "question_sets_task", up: questionSetsTask },
   { version: 78, name: "agent_joined_at", up: agentJoinedAt },
+  { version: 79, name: "read_floors", up: readFloors },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

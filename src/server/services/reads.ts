@@ -113,10 +113,7 @@ export class ReadService {
     const root = this.db.prepare("SELECT thread_id FROM messages WHERE channel_id = ? AND seq = ?").get(channel.id, fromSeq) as
       { thread_id: string | null } | undefined;
     if (!root || root.thread_id !== null) throw new HiveError(400, "Mark unread needs a root message of this channel");
-    this.deps.readState.atomic(() => {
-      this.db.prepare(`DELETE FROM message_reads WHERE agent_id = ? AND message_id IN
-        (SELECT id FROM messages WHERE channel_id = ? AND thread_id IS NULL AND seq >= ?)`).run(actor.id, channel.id, fromSeq);
-    });
+    this.deps.readState.markUnreadFrom(actor.id, channel.id, fromSeq);
     // Every window holds the rows unread: a receipt one of them still owes for them must not read them again.
     if (actor.id === HUMAN_ID) this.deps.bus.emit("read-state", { ...this.deps.readState.stamp(), unreadFrom: { channelId: channel.id, fromSeq } });
   }

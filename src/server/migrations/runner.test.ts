@@ -136,8 +136,8 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     // rooms consumed.
     "reads", "task_request_aliases"];
   // permission_profiles adds projects.max_permission_profile: every project starts at read-only. attachment_positions
-  // numbers each message's files.
-  const rewritten = ["agents", "task_records", "projects", "attachments"];
+  // numbers each message's files. read_floors (#538) adds ui_read_revision.floor_revision, at 0.
+  const rewritten = ["agents", "task_records", "projects", "attachments", "ui_read_revision"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
   // worker_templates (#276) adds an empty table, question_sets (#424) another, needs_you_policy (#423) a third (with
   // needs_you_stalled's column), authorization_rules (#425) a fourth, meaningful_badges (#461) a fifth,
@@ -206,6 +206,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");
     else assert.equal(row.token_hash, beforeAgents[i]!.token_hash);
   }
+  assert.deepEqual(after.rows.ui_read_revision, (before.rows.ui_read_revision as object[]).map(row => ({ ...row, floor_revision: 0 })));
   const kept = (rows: Record<string, unknown[]>) => Object.fromEntries(Object.entries(rows)
     .filter(([table]) => !dropped.includes(table) && !rewritten.includes(table) && !added.includes(table)));
   assert.deepEqual(kept(after.rows), kept(before.rows), "every other row is kept");
@@ -230,11 +231,14 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     "upload_usage_insert", "upload_usage_delete", "upload_usage_change", "idx_launch_requests_agent", "idx_task_updated_page", "idx_launch_task_worker",
     "idx_messages_thread_author_seq", "idx_messages_unread_cover", "idx_task_events_assignee", "idx_messages_human_chat",
     "idx_task_events_review", "idx_task_events_block", "idx_task_open", "idx_task_events_state"];
-  // hot_query_indexes (#478) drops two message indexes that wider ones start with.
+  // hot_query_indexes (#478) drops two message indexes that wider ones start with; read_floors (#538) adds a trigger and
+  // makes the receipt deletion one move the floors' revision too.
   const superseded = ["idx_messages_channel_seq", "idx_messages_thread"];
+  const floors = ["ui_read_message_reads_delete", "ui_read_floor_message_move"];
   for (const name of superseded) assert.ok(before.schema.some(row => row.name === name) && !after.schema.some(row => row.name === name), name);
   const objects = (schema: SchemaRow[]) => schema.filter(row => !dropped.includes(row.tbl) && !rewritten.includes(row.tbl)
     && !added.includes(row.tbl) && row.name !== "adaptive_channel_deleted" && !performance.includes(row.name) && !superseded.includes(row.name)
+    && !floors.includes(row.name)
     && !row.name.startsWith("inbox_receipts_") && !row.name.startsWith("messages_fts_"));
   assert.deepEqual(objects(after.schema), objects(before.schema));
   assert.deepEqual(after.schema, JSON.parse(fixture("main-schema.json")));
