@@ -41,18 +41,7 @@ export class InboxReader {
     // MATERIALIZED is important: filtering on visibility before LIMIT would scan an
     // unbounded backlog of other projects/public chatter. No channel-ID IN list.
     const rows = this.db.prepare(`WITH scanned AS MATERIALIZED (${source})
-      SELECT m.seq, m.channel_id, COALESCE(m.thread_id, m.id) AS root_id,
-        m.author_id, m.kind, m.event_type, m.created_at, c.type, a.role AS author_role,
-        c.project_id = ? AND (c.type != 'brains' OR ? = 'brain') AND
-          EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.agent_id = ?) AS visible,
-        EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ?) AS mentioned,
-        EXISTS (SELECT 1 FROM inbox_early_receipts r WHERE r.agent_id = ? AND r.seq = m.seq) AS received,
-        EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ?) AS targeted,
-        m.recipients != '[]' AS has_targets,
-        EXISTS (SELECT 1 FROM task_events t WHERE t.message_id = m.id) AS task,
-        EXISTS (SELECT 1 FROM attachments f WHERE f.message_id = m.id) AS evidence
-      FROM scanned m LEFT JOIN channels c ON c.id = m.channel_id
-        LEFT JOIN agents a ON a.id = m.author_id ORDER BY m.seq`).all(...params, actor.projectId ?? "", actor.role,
+      SELECT ${headerColumns({ id: "?", project: "?", role: "?" })} ORDER BY m.seq`).all(...params, actor.projectId ?? "", actor.role,
         actor.id, actor.id, actor.id, actor.id) as NotificationHeader[];
     return rows.map(row => this.notifications.classify(actor, row, pending));
   }
@@ -78,12 +67,75 @@ export class InboxReader {
    */
   estimate(actor: Agent, maxRows = WAIT_SCAN_MAX): QueueEstimate {
     const pending = this.receipts.pending(actor.id);
-    const reserved = new Set<number>(pending ? JSON.parse(pending.seqs) : []);
+    return this.counted(actor, this.cursor(actor), pending?.seqs ?? null, maxRows, () => this.highwater());
+  }
+
+  /** `estimate` from the agent's cursor and the seqs of its delivery under way (as stored), read already. */
+  private counted(actor: Agent, cursor: number, reserved: string | null, maxRows: number, highwater: () => number): QueueEstimate {
+    const held = new Set<number>(reserved ? JSON.parse(reserved) : []);
     const rows = this.headers(actor, `SELECT ${HEADER_COLUMNS} FROM messages WHERE seq IN (SELECT seq FROM messages
       WHERE seq > ? AND channel_id IN (SELECT channel_id FROM channel_members WHERE agent_id = ?) ORDER BY seq LIMIT ?)
-      ORDER BY seq`, [this.cursor(actor), actor.id, maxRows]);
-    return { atLeast: rows.filter(r => r.addressed && !reserved.has(r.seq)).length,
-      exact: rows.length < maxRows || rows.at(-1)!.seq >= this.highwater() };
+      ORDER BY seq`, [cursor, actor.id, maxRows]);
+    return { atLeast: rows.filter(r => r.addressed && !held.has(r.seq)).length,
+      exact: rows.length < maxRows || rows.at(-1)!.seq >= highwater() };
+  }
+
+  /**
+   * The `estimate` of each of `actors`, as `estimate` gives it, in a few statements rather than a few per agent (the
+   * activity sweep; docs/needs-you.md, "Which mail"). The first reads every agent's cursor and delivery under way, and
+   * picks the messages of its channels after that cursor from the channel index alone, up to one scan window
+   * (WAIT_SCAN_MAX). Fewer than that are all the agent's messages: an agent with none has nothing queued, and the
+   * headers of the others' are read together, for as many agents as `maxRows` headers hold. An agent with a window or
+   * more is read on its own, as `estimate` reads it: there the rows cost, not the statement, and no statement reads
+   * more headers than one agent's estimate may. The newest seq is read once, when such a read stopped at `maxRows`.
+   */
+  estimates(actors: readonly Agent[], maxRows = WAIT_SCAN_MAX): Map<string, QueueEstimate> {
+    const estimates = new Map<string, QueueEstimate>();
+    if (!actors.length) return estimates;
+    const byId = new Map(actors.map(actor => [actor.id, actor]));
+    const window = Math.min(WAIT_SCAN_MAX, maxRows);
+    const inboxes = this.db.prepare(`SELECT a.id, a.inbox_cursor AS cursor,
+        (SELECT json_group_array(seq) FROM (SELECT seq FROM messages WHERE seq > a.inbox_cursor
+          AND channel_id IN (SELECT channel_id FROM channel_members WHERE agent_id = a.id) LIMIT ?)) AS seqs,
+        (SELECT d.seqs FROM inbox_deliveries d WHERE d.agent_id = a.id AND d.acknowledged_at IS NULL
+          AND d.superseded_by IS NULL) AS reserved
+      FROM agents a WHERE a.id IN (SELECT value FROM json_each(?))`).all(window, JSON.stringify([...byId.keys()])) as
+      { id: string; cursor: number; seqs: string; reserved: string | null }[];
+    let highwater: number | undefined;
+    const newest = () => highwater ??= this.highwater();
+    type Few = { actor: Agent; seqs: number[]; held: Set<number>; addressed: number };
+    const batches: Few[][] = [];
+    let room = 0;
+    for (const inbox of inboxes) {
+      const actor = byId.get(inbox.id)!, seqs = JSON.parse(inbox.seqs) as number[];
+      if (seqs.length >= window) {
+        estimates.set(actor.id, this.counted(actor, Number(inbox.cursor), inbox.reserved, maxRows, newest));
+        continue;
+      }
+      // Fewer than a window: the read reaches the end.
+      estimates.set(actor.id, { atLeast: 0, exact: true });
+      if (!seqs.length) continue;
+      if (seqs.length > room) { batches.push([]); room = maxRows; }
+      batches.at(-1)!.push({ actor, seqs, held: new Set<number>(inbox.reserved ? JSON.parse(inbox.reserved) : []), addressed: 0 });
+      room -= seqs.length;
+    }
+    if (!batches.length) return estimates;
+    // `actor` is the agent's place in its batch.
+    const headers = this.db.prepare(`WITH actors AS MATERIALIZED (SELECT key AS actor, value ->> '$.id' AS id,
+        value ->> '$.project' AS project, value ->> '$.role' AS role, value -> '$.seqs' AS seqs FROM json_each(?)),
+      scanned AS MATERIALIZED (SELECT x.actor, ${HEADER_COLUMNS.replace(/\w+/g, "mail.$&")}
+        FROM actors x JOIN messages mail ON mail.seq IN (SELECT value FROM json_each(x.seqs)))
+      SELECT m.actor, ${headerColumns({ id: "x.id", project: "x.project", role: "x.role" }, "JOIN actors x ON x.actor = m.actor")}`);
+    for (const batch of batches) {
+      const rows = headers.all(JSON.stringify(batch.map(({ actor, seqs }) =>
+        ({ id: actor.id, project: actor.projectId ?? "", role: actor.role, seqs })))) as (NotificationHeader & { actor: number })[];
+      for (const row of rows) {
+        const few = batch[row.actor]!;
+        if (this.notifications.classify(few.actor, row).addressed && !few.held.has(row.seq)) few.addressed++;
+      }
+      for (const few of batch) estimates.set(few.actor.id, { atLeast: few.addressed, exact: true });
+    }
+    return estimates;
   }
 
   private label(id: string): string {
@@ -270,3 +322,22 @@ export class InboxReader {
 }
 
 const HEADER_COLUMNS = 'id, seq, channel_id, thread_id, author_id, kind, mentions, recipients, event_type, created_at';
+
+/**
+ * The notification header of each `scanned` message as one agent sees it, with its FROM clause. `actor` gives the SQL
+ * of that agent's id, project and role: bound parameters for one agent, columns `join` brings for several.
+ */
+function headerColumns(actor: { id: string; project: string; role: string }, join = ""): string {
+  return `m.seq, m.channel_id, COALESCE(m.thread_id, m.id) AS root_id,
+        m.author_id, m.kind, m.event_type, m.created_at, c.type, a.role AS author_role,
+        c.project_id = ${actor.project} AND (c.type != 'brains' OR ${actor.role} = 'brain') AND
+          EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.agent_id = ${actor.id}) AS visible,
+        EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ${actor.id}) AS mentioned,
+        EXISTS (SELECT 1 FROM inbox_early_receipts r WHERE r.agent_id = ${actor.id} AND r.seq = m.seq) AS received,
+        EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ${actor.id}) AS targeted,
+        m.recipients != '[]' AS has_targets,
+        EXISTS (SELECT 1 FROM task_events t WHERE t.message_id = m.id) AS task,
+        EXISTS (SELECT 1 FROM attachments f WHERE f.message_id = m.id) AS evidence
+      FROM scanned m${join && ` ${join}`} LEFT JOIN channels c ON c.id = m.channel_id
+        LEFT JOIN agents a ON a.id = m.author_id`;
+}

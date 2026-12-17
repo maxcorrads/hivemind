@@ -100,6 +100,17 @@ export class DeliveryService {
     return this.queuedEstimate(agentId).atLeast;
   }
 
+  /**
+   * `queuedCount` of each of `agents`, read together (the activity sweep): a few statements whatever their number
+   * (InboxReader.estimates). An agent that has no inbox (Human) counts 0, as in `queuedCount`.
+   */
+  queuedCountsOf(agents: readonly Agent[]): Map<string, number> {
+    const inboxes = agents.filter(agent => agent.role === "brain" || agent.role === "worker");
+    const counts = new Map(agents.map(agent => [agent.id, 0]));
+    for (const [id, estimate] of this.deps.inboxReader.estimates(inboxes, ADDRESSED_SCAN_MAX)) counts.set(id, estimate.atLeast);
+    return counts;
+  }
+
   /** One agent's current inbox estimate, exact or a lower bound (Needs you's Disconnected card), past the first scan window too. */
   queuedEstimate(agentId: string): QueueEstimate {
     const agent = this.deps.identity.getAgent(agentId);

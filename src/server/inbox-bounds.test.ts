@@ -5,10 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { Hive } from "./hive.ts";
 import { INBOX_BATCH_MAX } from "./inbox-delivery.ts";
+import { ADDRESSED_SCAN_MAX, InboxReader } from "./inbox-reader.ts";
 import { waitWireBytes } from "./wait-format.ts";
 import { waitUntilMail } from "../mcp/wait-loop.ts";
-import { countRows, failWrites, inboxCursor, markInboxRead, markLegacyStorage, queryPlan, seedAgedInboxReceipts, seedChannels, seedMessages, updateRows } from "./test-fixtures.ts";
-import { BODY_MAX, WAIT_MAIL_CAP, WAIT_MAX_BYTES, WAIT_SCAN_MAX, WAIT_NEXT, type WaitResult } from "../shared/types.ts";
+import { countRows, executedStatements, failWrites, inboxCursor, markInboxRead, markLegacyStorage, queryPlan, seedAgedInboxReceipts, seedChannels, seedMessages,
+  updateRows } from "./test-fixtures.ts";
+import { BODY_MAX, WAIT_MAIL_CAP, WAIT_MAX_BYTES, WAIT_SCAN_MAX, WAIT_NEXT, type QueueEstimate, type WaitResult } from "../shared/types.ts";
 
 function fixture(t: TestContext, role: "brain" | "worker" = "brain") {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-bounds-"));
@@ -347,6 +349,62 @@ test("the queue estimate reads only the reader's channels: others' chatter never
   assert.match(plan, /SEARCH messages USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)/);
   assert.match(plan, /SEARCH messages USING INTEGER PRIMARY KEY \(rowid=\?\)/);
   assert.doesNotMatch(plan, /SCAN messages/);
+});
+
+test("#540: the estimates of many agents read together are each agent's own estimate, in a few statements", async t => {
+  const f = fixture(t);
+  const { hive } = f, writer = f.writer.agent;
+  const project = writer.project!;
+  const brain = hive.identity.join({ role: "brain", project }).agent;
+  const [pending, mentioned, some, more, many, blind, idle] = Array.from({ length: 7 },
+    () => hive.identity.join({ role: "worker", seniority: "mid", project }).agent);
+  markInboxRead(hive);
+  const dm = (agent: { name: string }) => hive.channels.openDm(writer, agent.name).id;
+  const bulk = (channelId: string, count: number, mentions: string[] = []) =>
+    seedMessages(hive, Array.from({ length: count }, () => ({ channelId, authorId: writer.id, body: "mail", mentions })));
+  // A delivery under way is left out of the count; the agent's own message is mail for the other side only.
+  bulk(dm(pending), 4);
+  const offered = await hive.delivery.wait(pending, 1, undefined, { sessionId: hive.delivery.openInboxSession(pending, crypto.randomUUID()) });
+  assert.equal(offered.delivery?.messageSeqs.length, 4);
+  bulk(dm(pending), 2);
+  seedMessages(hive, [{ channelId: dm(pending), authorId: pending.id, body: "mine" }]);
+  // Public chatter is no mail; a mention in it is.
+  const lobby = hive.channels.createChannel(writer, { name: "lobby", type: "public", memberNames: [mentioned.name, blind.name] }).id;
+  bulk(lobby, 30);
+  bulk(lobby, 2, [mentioned.id]);
+  // Under a window each, more than one statement's headers together.
+  bulk(dm(some), 150);
+  bulk(dm(more), 200);
+  // More than a window: read on its own, cut at maxRows short of the newest message.
+  bulk(dm(many), WAIT_SCAN_MAX + 100);
+  // #brains is mail for a brain, not for a worker that is in it anyway.
+  const [brains] = seedChannels(hive, [{ name: "brains-room", projectId: writer.projectId!, createdBy: writer.id, type: "brains",
+    members: [writer.id, brain.id, blind.id] }]);
+  bulk(brains!, 5);
+  const agents = [writer, brain, pending, mentioned, some, more, many, blind, idle].map(agent => hive.identity.getAgent(agent.id));
+  const reader = new InboxReader(hive.db, hive.inbox, hive.notifications, 0);
+  const each = (agent: typeof many, maxRows: number) => reader.estimate(agent, maxRows).atLeast;
+  const expected = (maxRows: number): [string, QueueEstimate][] => [[pending.id, { atLeast: 2, exact: true }],
+    [mentioned.id, { atLeast: 2, exact: true }], [some.id, { atLeast: 150, exact: true }], [more.id, { atLeast: 200, exact: true }],
+    [many.id, maxRows === ADDRESSED_SCAN_MAX ? { atLeast: WAIT_SCAN_MAX + 100, exact: true } : { atLeast: each(many, maxRows), exact: false }],
+    [blind.id, { atLeast: 0, exact: true }], [brain.id, { atLeast: 5, exact: true }], [idle.id, { atLeast: 0, exact: true }]];
+  for (const maxRows of [WAIT_SCAN_MAX, WAIT_SCAN_MAX + 50, ADDRESSED_SCAN_MAX]) {
+    const alone = new Map(agents.map(agent => [agent.id, reader.estimate(agent, maxRows)]));
+    let together = new Map<string, QueueEstimate>();
+    const executed = executedStatements(hive, () => { together = reader.estimates(agents, maxRows); });
+    assert.deepEqual(together, alone, `the same estimates (maxRows ${maxRows})`);
+    for (const [id, estimate] of expected(maxRows)) assert.deepEqual(together.get(id), estimate, `maxRows ${maxRows}`);
+    // One inbox read; the writer's and `many`'s headers on their own; the six others' together, in statements of at most
+    // maxRows headers (150 and 200 never share one of 256 or 306, but all fit in one of 8192); the newest seq once, for
+    // the reads cut at maxRows.
+    const kinds = executed.map(sql => sql.includes("WITH actors") ? "together" : sql.includes("WITH scanned") ? "alone"
+      : sql.includes("MAX(seq)") ? "newest" : "inboxes");
+    assert.deepEqual(kinds.filter(kind => kind !== "alone" && kind !== "together"), maxRows === ADDRESSED_SCAN_MAX ? ["inboxes"] : ["inboxes", "newest"]);
+    assert.equal(kinds.filter(kind => kind === "alone").length, 2);
+    const batches = kinds.filter(kind => kind === "together").length;
+    assert.ok(maxRows === ADDRESSED_SCAN_MAX ? batches === 1 : batches >= 2 && batches < 6, `${batches} statements`);
+  }
+  assert.deepEqual(reader.estimates([], ADDRESSED_SCAN_MAX), new Map());
 });
 
 test("queue lower bound excludes pending and early-confirmed messages", async t => {

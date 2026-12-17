@@ -10,6 +10,7 @@ import { PRESENCE_IDLE_MS, type Agent } from "../../shared/types.ts";
 import { AgentActivityService } from "./agent-activity.ts";
 import { Hive } from "../hive.ts";
 import { createApp } from "../app.ts";
+import { executedStatements } from "../test-fixtures.ts";
 
 const START = 1_800_000_000_000;
 
@@ -22,7 +23,7 @@ function fixture() {
   const logged: RecordAgentLifecycleEvent[] = [];
   const make = () => new AgentActivityService({
     identity: { getAgent: () => agent, listAgents: () => [agent] },
-    delivery: { queuedCount: () => queued },
+    delivery: { queuedCount: () => queued, queuedCountsOf: agents => new Map(agents.map(({ id }) => [id, queued])) },
     launcherQueue: { launchPresence: () => launch },
     bus: { emit: (_type, value) => { published.push(value); } },
     lifecycleLog: { record: input => { logged.push(input); return { ...input, at: input.at ?? START, seq: logged.length }; } },
@@ -473,7 +474,8 @@ test("the sweep counts every queue once, then only those of agents whose activit
   const queued = new Map([[present.id, 1], [offline.id, 4], [silent.id, 5], [pending.id, 6]]);
   const activity = new AgentActivityService({
     identity: { getAgent: id => agents.find(agent => agent.id === id)!, listAgents: () => agents },
-    delivery: { queuedCount: id => { counted.push(id); return queued.get(id) ?? 0; } },
+    delivery: { queuedCount: () => assert.fail("the sweep counts the queues together"),
+      queuedCountsOf: list => new Map(list.map(({ id }) => { counted.push(id); return [id, queued.get(id) ?? 0]; })) },
     launcherQueue: { launchPresence: () => null },
     bus: { emit: () => {} },
   });
@@ -495,4 +497,57 @@ test("the sweep counts every queue once, then only those of agents whose activit
   assert.deepEqual(counted.splice(0), [present.id, offline.id]);
   assert.deepEqual(activity.stall(offline, START + ACTIVITY_STALL_MS), { since: START + ACTIVITY_STALL_MS, queued: 6, quietSince: START,
     turnEnded: false });
+});
+
+test("#540: a queue that changes while the sweep publishes the agents before it is counted again, as it then stands", () => {
+  const base = { seniority: "mid", focus: null, online: true, lastSeenAt: START, createdAt: START, projectId: "project-1", project: "acme" } as const;
+  const first: Agent = { ...base, id: "first", name: "First", role: "worker" };
+  const second: Agent = { ...base, id: "second", name: "Second", role: "worker" };
+  const queued = new Map([[first.id, 0], [second.id, 0]]);
+  const recounted: string[] = [];
+  let sweeping = false;
+  const activity: AgentActivityService = new AgentActivityService({
+    identity: { getAgent: id => [first, second].find(agent => agent.id === id)!, listAgents: () => [first, second] },
+    delivery: {
+      queuedCount: id => { recounted.push(id); return queued.get(id)!; },
+      queuedCountsOf: list => new Map(list.map(({ id }) => [id, queued.get(id)!])),
+    },
+    launcherQueue: { launchPresence: () => null },
+    bus: { emit: (_type, agent) => {
+      // Mail for the second agent commits while the sweep publishes the first (a listener posts it).
+      if (!sweeping || agent.id !== first.id || queued.get(second.id)) return;
+      queued.set(second.id, 3);
+      activity.queueChanged(second.id, 3, START);
+    } },
+  });
+  sweeping = true;
+  activity.sweep(START);
+  assert.deepEqual(recounted, [second.id], "only the queue that moved is read again");
+  assert.equal(activity.listenedSince(second, START), false, "its three queued messages stand: the count read before them does not");
+  activity.sweep(START + 15_000);
+  assert.deepEqual(recounted, [second.id], "the next sweep counts them together again");
+  assert.equal(activity.listenedSince(second, START), false);
+});
+
+test("#540: the activity sweep reads the roster and every inbox in the same few statements for 3 agents as for 24", t => {
+  const statements = (workers: number) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "hive-activity-sweep-"));
+    const hive = new Hive(path.join(dir, "hive.db"));
+    t.after(() => { hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
+    const human = hive.identity.getAgent("human");
+    const project = hive.projects.listProjects()[0] ?? hive.projects.createProject(human, { name: "Acme", slug: "acme" });
+    const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
+    for (let i = 0; i < workers; i++) {
+      const worker = hive.identity.join({ role: "worker", seniority: "mid", project: project.slug }).agent;
+      // Mail waiting for every other worker, none for the rest: both kinds of inbox are read.
+      if (i % 2) hive.messages.postMessage(brain, { channel: hive.channels.openDm(brain, worker.name).id, body: "Take this task." });
+    }
+    // The first sweep after a start counts every brain's and worker's queue; so does a later one, for all present.
+    const sweeps = [executedStatements(hive, () => hive.activity.sweep()), executedStatements(hive, () => hive.activity.sweep())];
+    assert.equal(hive.identity.listAgents().filter(agent => agent.role === "worker").length, workers);
+    return sweeps.map(executed => executed.length);
+  };
+  const few = statements(3), many = statements(24);
+  assert.deepEqual(many, few, "a few statements per sweep, not a few per agent");
+  assert.ok(many.every(n => n <= 3), `one roster read, one inbox read, one header read: ${many.join(", ")}`);
 });

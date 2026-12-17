@@ -110,3 +110,18 @@ test("a job's task states are read from idx_tasks_job_state alone", t => {
   const states = planOf(hive, statements(t, hive, () => { hive.jobs.get(human, job.id); }), "FROM task_records WHERE job_id=?");
   assert.match(states, new RegExp(`SEARCH task_records ${coveringExpressionIndex("idx_tasks_job_state")} \\(job_id=\\?\\)`));
 });
+
+test("#540: the activity sweep picks every inbox's messages together from the channel index, and reads them by seq", t => {
+  const { hive, brain, worker } = setup(t);
+  hive.messages.postMessage(brain.agent, { channel: hive.channels.openDm(brain.agent, worker.name).id, body: "One more thing." });
+  const calls = statements(t, hive, () => { hive.activity.sweep(); });
+  const inboxes = planOf(hive, calls, "json_group_array(seq)");
+  assert.match(inboxes, /SEARCH a USING INDEX sqlite_autoindex_agents_1 \(id=\?\)/);
+  assert.match(inboxes, /SEARCH channel_members USING COVERING INDEX idx_channel_members_agent_channel \(agent_id=\?\)/);
+  assert.match(inboxes, /SEARCH messages USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)/);
+  assert.match(inboxes, /SEARCH d USING INDEX inbox_agent_receipts \(agent_id=\? AND acknowledged_at=\?\)/);
+  assert.doesNotMatch(inboxes, /TEMP B-TREE/, "a window is picked in index order, never sorted");
+  const headers = planOf(hive, calls, "WITH actors AS MATERIALIZED");
+  assert.match(headers, /SEARCH mail USING INTEGER PRIMARY KEY \(rowid=\?\)/);
+  assert.doesNotMatch(headers, /SCAN (?:messages|mail)\b/);
+});

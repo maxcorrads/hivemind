@@ -35,6 +35,10 @@ type ForwardedEvent = (typeof FORWARDED_EVENTS)[number];
 const NEEDS_YOU_INPUTS = new Set<ForwardedEvent>(["question", "agent", "channel", "project", "task", "job", "channel-archive"]);
 /** How long a burst of those events is gathered before one recomputation. */
 const NEEDS_YOU_COALESCE_MS = 200;
+/** How often the server sweeps presence, expired launches and activity, then Needs you (docs/diagnostics.md#sweeps). */
+export const SWEEP_INTERVAL_MS = 15_000;
+/** The pause between two of those sweeps: each runs in its own turn of the event loop. */
+export const SWEEP_STAGGER_MS = 1_000;
 
 /** A brain that can no longer decide the authorization requests left to it (docs/authorization-rules.md#brain-approves). */
 const isAwayBrain = (agent: Agent) =>
@@ -194,13 +198,23 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
   escalateRequests();
   // Needs you also changes with time alone: a disconnected agent passes its threshold, a host problem its grace period,
   // an authorization request its brain did not decide in time (or whose brain went offline) escalates to Human.
-  const sweep = setInterval(() => {
-    runWork("presence sweep", () => hive.identity.sweepPresence());
-    runWork("launch queue sweep", () => hive.launcherQueue.sweepExpired());
-    runWork("activity sweep", () => hive.activity.sweep());
-    escalateRequests();
-    refreshNeedsYou();
-  }, 15_000);
+  // The sweeps run in this order, SWEEP_STAGGER_MS apart, each in its own turn of the event loop: in one turn their
+  // blocks would add up to one stall, and nothing else could run between them (docs/diagnostics.md#sweeps).
+  const sweeps = [
+    () => runWork("presence sweep", () => hive.identity.sweepPresence()),
+    () => runWork("launch queue sweep", () => hive.launcherQueue.sweepExpired()),
+    () => { runWork("activity sweep", () => hive.activity.sweep()); escalateRequests(); refreshNeedsYou(); },
+  ];
+  let nextSweep: ReturnType<typeof setTimeout> | null = null;
+  const sweepFrom = (step: number) => {
+    nextSweep = null;
+    sweeps[step]!();
+    if (step + 1 === sweeps.length) return;
+    nextSweep = setTimeout(() => sweepFrom(step + 1), SWEEP_STAGGER_MS);
+    nextSweep.unref();
+  };
+  // A round still under way when the next is due (sweeps that took most of the period) ends before another starts.
+  const sweep = setInterval(() => { if (!nextSweep) sweepFrom(0); }, SWEEP_INTERVAL_MS);
   sweep.unref();
   const heartbeat = setInterval(() => heartbeatClients(clients, responsive), WS_HEARTBEAT_MS);
   heartbeat.unref();
@@ -243,6 +257,7 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     const httpClosed = Promise.all([closeListening(server, humanReady),
       ...(agentServer ? [closeListening(agentServer, agentReady)] : [])]);
     clearInterval(sweep);
+    if (nextSweep) clearTimeout(nextSweep);
     clearInterval(heartbeat);
     if (needsYouTimer) clearTimeout(needsYouTimer);
     stopMaintenance();

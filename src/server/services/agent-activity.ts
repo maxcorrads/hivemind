@@ -17,7 +17,7 @@ export type WaitEndReason = "mail" | "idle" | "aborted" | "superseded" | "shutdo
 
 export type AgentActivityDeps = {
   readonly identity: { getAgent(id: string): Agent; listAgents(): Agent[] };
-  readonly delivery: { queuedCount(agentId: string): number };
+  readonly delivery: { queuedCount(agentId: string): number; queuedCountsOf(agents: readonly Agent[]): Map<string, number> };
   readonly launcherQueue?: { launchPresence(agentId: string): { state: string; since: number } | null };
   readonly bus: { emit(type: "agent", agent: Agent): void };
   readonly lifecycleLog?: Pick<AgentLifecycleLog, 'record'>;
@@ -56,6 +56,8 @@ type Observation = {
   queued: number;
   /** Whether a sweep has counted this queue since the server started (see sweep). */
   queueCounted: boolean;
+  /** How many queue changes this server has been told of: a sweep tells from it one that came while it ran. */
+  queueChanges: number;
   current: AgentActivity | null;
   /**
    * When a read of the queued-mail stall (`stall`) first saw it, before the projection recorded it. The projection takes
@@ -85,7 +87,7 @@ export class AgentActivityService {
       value = { createdAt: at, promptSince: null, hookPrompt: null, screenPrompt: null, checkedAt: null, screenReadAt: null,
         nextWaitToken: 0, activeWaitToken: null, superseded: false,
         lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null, turnEndedAt: null, lastListenAt: null,
-        queueSince: null, queued: 0, queueCounted: false, current: null, stallSeenAt: null, lastLoggedState: null,
+        queueSince: null, queued: 0, queueCounted: false, queueChanges: 0, current: null, stallSeenAt: null, lastLoggedState: null,
         publishedWorkAt: null, publishedAt: null };
       this.observations.set(id, value);
     }
@@ -259,8 +261,9 @@ export class AgentActivityService {
    * holds, so mail behind others' chatter does not vanish until the sweep counts past that window again.
    */
   queueChanged(id: string, queued: number, at = Date.now(), exact = true): void {
-    const held = this.observations.get(id)?.queued ?? 0;
-    this.refresh(id, at, exact ? queued : Math.max(queued, held));
+    const entry = this.observations.get(id);
+    if (entry) entry.queueChanges++;
+    this.refresh(id, at, exact ? queued : Math.max(queued, entry?.queued ?? 0));
   }
 
   private classify(agent: Agent, entry: Observation, at: number): Pick<AgentActivity, "state" | "hint"> {
@@ -333,10 +336,11 @@ export class AgentActivityService {
 
   /**
    * Moves the projection on and publishes the agent when it changed, with `announce` (a new last action), or when a
-   * prompt Needs you listed went (its activity may well stay the same).
+   * prompt Needs you listed went (its activity may well stay the same). `known` is the agent as just read (the sweep's
+   * roster); without it, the agent is read.
    */
-  private refresh(id: string, at: number, queued?: number, announce = false): void {
-    const agent = this.deps.identity.getAgent(id);
+  private refresh(id: string, at: number, queued?: number, announce = false, known?: Agent): void {
+    const agent = known ?? this.deps.identity.getAgent(id);
     if (agent.role !== "brain" && agent.role !== "worker") return;
     const entry = this.observation(id, at);
     // An agent gone offline waits at no prompt Hivemind can vouch for: what was known goes, so one that comes back
@@ -372,19 +376,30 @@ export class AgentActivityService {
    * other is offline or pending whatever its mail, so it keeps the count it holds, which its queue changes still move,
    * rather than scanning up to ADDRESSED_SCAN_MAX rows each sweep. Its queue is counted again at the first sweep after
    * it is present again.
+   *
+   * The roster is read once, and the queues it counts all together before any agent is published: a few statements per
+   * sweep whatever the number of agents, not a few per agent (docs/diagnostics.md, "Sweeps"). A queue that changed while
+   * the sweep published the agents before it is counted again on its own, as it stands then.
    */
   sweep(at = Date.now()): void {
     const agents = this.deps.identity.listAgents();
     const active = new Set(agents.map(agent => agent.id));
-    for (const agent of agents) {
-      if (agent.role !== "brain" && agent.role !== "worker") continue;
+    const swept = agents.filter(agent => agent.role === "brain" || agent.role === "worker");
+    const counted = new Map<string, number>();
+    for (const agent of swept) {
       const entry = this.observation(agent.id, at);
-      const count = !entry.queueCounted || (agent.removedAt === undefined && agent.archivedAt === undefined &&
-        !agent.pending && present(agent, at));
-      const queued = count ? this.deps.delivery.queuedCount(agent.id) : undefined;
-      if (count) entry.queueCounted = true;
+      if (!entry.queueCounted || (agent.removedAt === undefined && agent.archivedAt === undefined && !agent.pending &&
+        present(agent, at))) counted.set(agent.id, entry.queueChanges);
+    }
+    const counts = this.deps.delivery.queuedCountsOf(swept.filter(agent => counted.has(agent.id)));
+    for (const agent of swept) {
+      const entry = this.observation(agent.id, at);
+      const changes = counted.get(agent.id);
+      const queued = changes === undefined ? undefined
+        : changes === entry.queueChanges ? counts.get(agent.id) : this.deps.delivery.queuedCount(agent.id);
+      if (changes !== undefined) entry.queueCounted = true;
       // The last action of a burst the period held back goes out now.
-      this.refresh(agent.id, at, queued, this.activeNews(entry, at));
+      this.refresh(agent.id, at, queued, this.activeNews(entry, at), agent);
     }
     for (const id of this.observations.keys()) if (!active.has(id)) this.observations.delete(id);
   }

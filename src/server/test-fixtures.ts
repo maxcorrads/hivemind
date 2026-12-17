@@ -467,6 +467,31 @@ export function seedPlannerStatistics(owner: DbOwner, rows: readonly PlannerStat
   db.exec("ANALYZE sqlite_schema");
 }
 
+/**
+ * The SQL text of every statement `run` executes on the connection, once per execution (a statement prepared once and
+ * run twice counts twice), in order: what the server's diagnostics count as statements.
+ */
+export function executedStatements(owner: DbOwner, run: () => void): string[] {
+  const db = dbOf(owner);
+  const executed: string[] = [];
+  const { prepare } = db;
+  const spy = db as { prepare: typeof prepare };
+  spy.prepare = ((sql: string, ...rest: unknown[]) => {
+    const statement = (prepare as (...args: unknown[]) => StatementSync).call(db, sql, ...rest);
+    for (const method of ["all", "get", "run", "iterate"] as const) {
+      const original = statement[method] as (...args: unknown[]) => unknown;
+      Object.defineProperty(statement, method, { value: (...args: unknown[]) => { executed.push(sql); return original.apply(statement, args); } });
+    }
+    return statement;
+  }) as typeof prepare;
+  try {
+    run();
+  } finally {
+    delete (spy as Partial<typeof spy>).prepare;
+  }
+  return executed;
+}
+
 /** The SQL text of every statement `run` prepares or executes on the connection, in order. */
 export function recordStatements(owner: DbOwner, run: () => void): string[] {
   const db = dbOf(owner);
