@@ -66,8 +66,8 @@ export function packWait(
     taskEvent: m.taskEvent,
     questionAnswer: m.questionAnswer,
     pullRequest: m.pullRequest,
-    // A request still for this brain to decide: not once it is answered, closed or gone to Human. It names the task
-    // contract it was asked under (the thread is the task).
+    // A request still for this brain to decide: not once it is answered, closed or gone to Human. A worker's names the
+    // task contract it was asked under (the thread is the task).
     ...(m.questionSet?.authorization && m.questionSet.status === "open" && m.questionSet.approver?.id === actor.id
       && !m.questionSet.approver.escalated ? { authorizationRequest: { ...m.questionSet.authorization,
         ...(m.questionSet.contractVersion === undefined ? {} : { contractVersion: m.questionSet.contractVersion }) } } : {}),

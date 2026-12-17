@@ -11,7 +11,7 @@ import {
   type AskHumanResult, type AuthorizationApprover, type DecideAuthorizationResult, type OpenQuestionsPage, type Question,
   type QuestionAnswerView, type QuestionChoice, type QuestionSetView, type QuestionStatus, type QuestionTask, type QuestionView,
 } from "../../shared/questions.ts";
-import { HiveError, HUMAN_ID, agentLabel, type Agent, type AttachmentMeta, type Message } from "../../shared/types.ts";
+import { HiveError, HUMAN_ID, agentLabel, type Agent, type AttachmentMeta, type Channel, type Message } from "../../shared/types.ts";
 import type { AuthorizationRuleService } from "./authorization.ts";
 import type { ChannelArchiveStore } from "../channel-archives.ts";
 import type { ReadState } from "../read-state.ts";
@@ -56,22 +56,31 @@ type SetRow = {
   contract_version: number | null;
 };
 type ViewRow = SetRow & { seq: number; channel_id: string; gone: number; rule_state: string | null; approver_name: string | null;
-  answered_by: string | null };
+  answered_by: string | null; asker_role: string | null };
 const SET_COLUMNS = `message_id, asker_id, request_hash, questions, created_at, answered_at, answer, answer_message_id, authorization,
   approver_id, escalated_at, escalation, decision_reason, contract_version`;
 export type QuestionViews = { questionSet?: QuestionSetView; questionAnswer?: QuestionAnswerView };
+
+/**
+ * Who decides an authorization request, and where it is posted (QuestionService.route): a brain, or Human (`brain`
+ * null). `peer`: a brain's own request, which another brain of the project decides; with `brain` null, no other brain
+ * could. `rule` is the custom rule set to Brain approves the request relies on. The request is posted where it was
+ * asked, unless the brain deciding it cannot read that conversation: then in #brains.
+ */
+type Route = { brain: Agent | null; peer?: true; rule?: string; channel: Channel; rootId: string | null };
 
 /** A task is over for its authorization requests once it is cancelled, or its worker rejected it. */
 const ENDED_TASK_STATES = ["cancelled", "rejected"] as const;
 
 /**
- * SQL over a set `q` and its message `m`: false for an authorization request asked in a task thread once the agent
- * that asked is neither the task's worker nor the brain that assigned it (the task was reassigned), a worker's request
- * once the contract it was asked under was replaced (a revision, even to the same worker: `contract_version`), or once
- * the task was cancelled or rejected. Any other set is bound to nothing. A request asked before contract versions were
- * recorded (NULL) reopens if its task comes back to the agent.
+ * SQL over a set `q`: false for an authorization request asked in a task thread (`task_id`, the task it is about even
+ * when it is posted in #brains for another brain to decide) once the agent that asked is neither the task's worker nor
+ * the brain that assigned it (the task was reassigned), a worker's request once the contract it was asked under was
+ * replaced (a revision, even to the same worker: `contract_version`), or once the task was cancelled or rejected. Any
+ * other set is bound to nothing. A request asked before contract versions were recorded (NULL) reopens if its task
+ * comes back to the agent.
  */
-const BOUND = `(q.authorization IS NULL OR NOT EXISTS (SELECT 1 FROM task_records t WHERE t.id = m.thread_id
+const BOUND = `(q.authorization IS NULL OR NOT EXISTS (SELECT 1 FROM task_records t WHERE t.id = q.task_id
   AND ((t.worker_id != q.asker_id AND json_extract(t.snapshot, '$.assignerId') IS NOT q.asker_id)
     OR (q.contract_version IS NOT NULL AND json_extract(t.snapshot, '$.contractVersion') IS NOT q.contract_version)
     OR json_extract(t.snapshot, '$.state') IN (${ENDED_TASK_STATES.map(state => `'${state}'`).join(", ")}))))`;
@@ -135,13 +144,20 @@ function questionView(question: Question, files: ReadonlyMap<string, NamedFile>,
 
 /**
  * SQL over a set `q`: true when Human is the one to decide it. Every set, except an authorization request the rules
- * leave to the brain that assigned the task until it escalates to Human (that brain did not answer in time, or was
- * offline). Needs you and Human's list of open sets show only these; the thread shows them all.
+ * leave to a brain until it escalates to Human (that brain did not answer in time, or could not decide it: BRAIN_AWAY).
+ * Needs you, Human's list of open sets and For you's count of what Needs you holds take only these; the thread shows
+ * them all.
  */
-const FOR_HUMAN = "(q.approver_id IS NULL OR q.escalated_at IS NOT NULL)";
+export const FOR_HUMAN = "(q.approver_id IS NULL OR q.escalated_at IS NOT NULL)";
 
-/** SQL over the deciding brain `b`: it is offline, or gone from the hive. */
-const BRAIN_OFFLINE = "(b.id IS NULL OR b.removed_at IS NOT NULL OR b.archived_at IS NOT NULL OR b.online = 0)";
+/**
+ * SQL over the deciding brain `b` of a set `q` whose message `m` is in channel `c`: it cannot decide it now, as it is
+ * offline, gone from the hive, or can no longer read the conversation the request is in, by the rule of
+ * ChannelService.canSeeChannel (a task thread moved to a replacement worker's channel, or the brain left the channel).
+ */
+const BRAIN_AWAY = `(b.id IS NULL OR b.removed_at IS NOT NULL OR b.archived_at IS NOT NULL OR b.online = 0
+  OR b.project_id IS NOT c.project_id OR (c.type = 'brains' AND b.role != 'brain')
+  OR NOT EXISTS (SELECT 1 FROM channel_members bm WHERE bm.channel_id = m.channel_id AND bm.agent_id = q.approver_id))`;
 
 /** An agent that cannot decide now: offline, or gone from the hive. */
 const offline = (agent: Agent) => agent.removedAt !== undefined || agent.archivedAt !== undefined || !agent.online;
@@ -149,7 +165,7 @@ const offline = (agent: Agent) => agent.removedAt !== undefined || agent.archive
 /** Why a request went to Human instead of the brain, as the refusal to that brain says it. */
 const ESCALATED: Record<AuthorizationEscalation, string> = {
   timeout: `you did not decide it within ${BRAIN_APPROVAL_TIMEOUT_MS / 60_000} minutes`,
-  offline: "you were offline",
+  offline: "you were offline, or could no longer read it",
 };
 
 /**
@@ -162,7 +178,7 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
   if (!ids.length) return views;
   const list = JSON.stringify(ids);
   const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, q.authorization,
-      q.rule_state, q.approver_id, q.escalated_at, q.escalation, q.decision_reason, q.contract_version, m.seq, m.channel_id,
+      q.rule_state, q.approver_id, q.escalated_at, q.escalation, q.decision_reason, q.contract_version, m.seq, m.channel_id, a.role AS asker_role,
       CASE WHEN a.id IS NOT NULL AND c.id IS NOT NULL AND ${REACHABLE} THEN 0 ELSE 1 END AS gone,
       CASE WHEN ap.id IS NULL THEN NULL ELSE ${agentLabelSql("ap")} END AS approver_name, am.author_id AS answered_by
     FROM question_sets q JOIN messages m ON m.id = q.message_id LEFT JOIN channels c ON c.id = m.channel_id
@@ -181,8 +197,9 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
     const ruleState = row.rule_state === null ? undefined : JSON.parse(row.rule_state) as AuthorizationRuleState;
     if (wanted.has(row.message_id)) {
       const status: QuestionStatus = answers ? "answered" : row.gone ? "closed" : "open";
+      // A brain's own request is left to another brain of the project; a worker's, to the brain that assigned its task.
       const approver: AuthorizationApprover | undefined = row.approver_id === null ? undefined : { id: row.approver_id,
-        name: row.approver_name ?? "a removed brain",
+        name: row.approver_name ?? "a removed brain", ...(row.asker_role === "brain" ? { peer: true as const } : {}),
         ...(row.escalated_at === null ? {} : { escalated: { at: Number(row.escalated_at), reason: row.escalation ?? "timeout" } }),
         ...(answers && row.answered_by === row.approver_id ? { decided: reason } : {}) };
       const answerFiles = row.answer_message_id ? files.byAnswer.get(row.answer_message_id) : undefined;
@@ -205,8 +222,9 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
 /**
  * Multiple-choice questions from an agent to Human (docs/questions.md): a brain or a worker posts a question set,
  * Human answers it once, and the answer is a reply in the same thread addressed to the agent that asked. An
- * authorization request the rules leave to the brain that assigned the task goes to that brain instead, which decides
- * it with `decide`, until it escalates to Human (docs/authorization-rules.md).
+ * authorization request the rules leave to a brain goes to that brain instead (the one that assigned the worker's
+ * task, or for a brain's own request another online brain of the project), which decides it with `decide`, until it
+ * escalates to Human (docs/authorization-rules.md).
  */
 export class QuestionService {
   constructor(private readonly deps: QuestionServiceDeps) {}
@@ -229,8 +247,8 @@ export class QuestionService {
    * Posts a question set for Human. It wakes no agent: Human is its only recipient. A brain that names no channel
    * asks in its DM with Human; a worker names the channel it works in, since it never opens a DM with Human. An
    * authorization request (docs/authorization-rules.md) is a set of one question the server builds: Approve or Deny.
-   * One the rules leave to the brain that assigned the worker's task (route) is addressed to that brain instead, and
-   * wakes it; asked while that brain is offline, it goes to Human at once, already escalated.
+   * One the rules leave to a brain (route) is addressed to that brain instead, and wakes it; asked while the brain that
+   * assigned the worker's task is offline, it goes to Human at once, already escalated.
    */
   ask(actor: Agent, raw: unknown): AskHumanResult {
     if (actor.role !== "brain" && actor.role !== "worker") throw new HiveError(403, "Only brains and workers ask Human questions");
@@ -262,7 +280,7 @@ export class QuestionService {
         if (earlier.request_hash !== hash) throw new HiveError(409, "requestId was already used for another question set");
         return this.result(earlier.message_id, requestId, true);
       }
-      const contractVersion = asked ? this.bindAuthorization(actor, rootId) : null;
+      const { taskId, contractVersion } = asked ? this.bindAuthorization(actor, rootId) : { taskId: null, contractVersion: null };
       if (this.deps.archives.archived(channel.id) && (!rootId || !this.deps.tasks.has(rootId)))
         throw new HiveError(409, "Archived channel: no new work or root messages; use an existing task thread for closure");
       // Only sets that can still be answered count: one the agent can no longer read is closed, not waiting.
@@ -271,25 +289,27 @@ export class QuestionService {
         WHERE q.asker_id = ? AND q.answered_at IS NULL AND ${REACHABLE}`).get(actor.id) as { n: number }).n);
       if (open >= QUESTION_LIMITS.openPerAsker)
         throw new HiveError(409, `You already have ${open} unanswered question sets; wait for Human before asking more`);
-      // A request the rules leave to the brain that assigned the task goes to that brain, or straight to Human, marked
-      // escalated, when that brain is offline. One sent under a custom rule carries that rule, for whoever decides.
-      const routed = asked ? this.route(actor, rootId, asked.action, wanted, reference) : null;
-      const brain = routed?.brain ?? null, rule = routed?.rule;
+      // A request the rules leave to a brain goes to that brain, or straight to Human, marked escalated, when the brain
+      // that assigned the worker's task is offline. One sent under a custom rule carries that rule, for whoever decides.
+      const routed: Route = asked ? this.route(actor, channel, rootId, asked.action, wanted, reference) : { brain: null, channel, rootId };
+      const brain = routed.brain, rule = routed.rule, peer = routed.peer ? { peer: true as const } : {};
       const authorization: AuthorizationRequest | null = asked && rule !== undefined ? { ...asked, rule } : asked;
       const away = brain !== null && offline(brain);
       const uploads = this.deps.files.checkQuestionFiles(actor, channel.id, questionFileIds(questions));
       const id = randomUUID(), at = now();
-      this.deps.messages.insertCoordinationMessage({ id, channelId: channel.id, threadId: rootId, authorId: actor.id,
+      const ruled = rule !== undefined ? { rule } : {};
+      this.deps.messages.insertCoordinationMessage({ id, channelId: routed.channel.id, threadId: routed.rootId, authorId: actor.id,
         body: questionBody(questions, !authorization ? undefined
-          : brain ? { to: away ? "offline" : "brain", brain: brain.name, ...(rule !== undefined ? { rule } : {}) } : { to: "human" }),
+          : brain ? { to: away ? "offline" : "brain", brain: brain.name, ...peer, ...ruled }
+            : { to: "human", ...(routed.peer ? { noBrain: true as const } : {}), ...ruled }),
         eventType: "question", mentions: "[]", recipients: JSON.stringify([brain && !away ? brain.id : HUMAN_ID]), createdAt: at });
       // Why the request came: the project's rule for a catalog action as it stands now, kept with the request.
       const ruleState = asked && isCatalogAction(asked.action)
         ? ruleStateFor(this.deps.authorization.snapshot(channel.projectId), asked.action) : null;
       this.db.prepare(`INSERT INTO question_sets(message_id, asker_id, request_id, request_hash, questions, created_at, authorization,
-        rule_state, approver_id, escalated_at, escalation, contract_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, actor.id,
-        requestId, hash, JSON.stringify(questions), at, authorization ? JSON.stringify(authorization) : null,
-        ruleState ? JSON.stringify(ruleState) : null, brain?.id ?? null, away ? at : null, away ? "offline" : null, contractVersion);
+        rule_state, approver_id, escalated_at, escalation, contract_version, task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id,
+        actor.id, requestId, hash, JSON.stringify(questions), at, authorization ? JSON.stringify(authorization) : null,
+        ruleState ? JSON.stringify(ruleState) : null, brain?.id ?? null, away ? at : null, away ? "offline" : null, contractVersion, taskId);
       // The asking agent's own uploads go with the set's message; files posted earlier stay on theirs.
       this.deps.files.bindAttachments(id, uploads);
       const message = this.deps.messageQueries.getMessageById(id);
@@ -302,10 +322,10 @@ export class QuestionService {
    * Where an authorization request may be asked (docs/authorization-rules.md). In a task thread, only by the task's
    * worker or the brain that assigned it, and not once the task was cancelled or rejected. A worker with an unfinished
    * task asks in a task thread, so the decision lands on that task's timeline; a brain may ask about anything, in its
-   * DM with Human or elsewhere. Returns the task's contract version for the worker's request in its task's thread,
-   * which the request is bound to (BOUND), and null otherwise.
+   * DM with Human or elsewhere. Returns what the request is bound to (BOUND): the task whose thread it is asked in,
+   * wherever it is posted, and for the worker's request the task's contract version; null otherwise.
    */
-  private bindAuthorization(actor: Agent, rootId: string | null): number | null {
+  private bindAuthorization(actor: Agent, rootId: string | null): { taskId: string | null; contractVersion: number | null } {
     const task = rootId ? this.db.prepare(`SELECT worker_id AS workerId, json_extract(snapshot, '$.assignerId') AS assignerId,
       json_extract(snapshot, '$.state') AS state, json_extract(snapshot, '$.contractVersion') AS contractVersion
       FROM task_records WHERE id = ?`).get(rootId) as
@@ -315,43 +335,71 @@ export class QuestionService {
         throw new HiveError(403, "Only the task's worker or the brain that assigned it asks for authorization in its thread");
       if ((ENDED_TASK_STATES as readonly string[]).includes(task.state))
         throw new HiveError(409, `This task was ${task.state}: it needs no authorization`);
-      return task.workerId === actor.id ? Number(task.contractVersion) : null;
+      return { taskId: rootId, contractVersion: task.workerId === actor.id ? Number(task.contractVersion) : null };
     }
-    if (actor.role !== "worker") return null;
+    const unbound = { taskId: null, contractVersion: null };
+    if (actor.role !== "worker") return unbound;
     const open = this.db.prepare(`SELECT id, channel_id AS channelId FROM task_records WHERE worker_id = ?
       AND ${OPEN_TASK_SQL} ORDER BY rowid DESC LIMIT 1`)
       .get(actor.id) as { id: string; channelId: string } | undefined;
     if (open) throw new HiveError(400, `Ask for authorization in the thread of the task it concerns: pass that task's channel `
       + `and its id as threadId (your unfinished task ${open.id} is in channel ${open.channelId})`);
-    return null;
+    return unbound;
   }
 
   /**
-   * Who decides a worker's authorization request (docs/authorization-rules.md): the brain that assigned the task it asks
-   * about, in that task's thread, when the project's rules leave the action to that brain (authorizationRoute), with
-   * the custom rule the worker named for it; otherwise Human (null). A brain's own requests, and a worker's outside a
-   * task a brain assigned it, always go to Human, and asking such a one for the brain is refused with the reason.
+   * Who decides an authorization request asked in `channel` (docs/authorization-rules.md), when the project's rules
+   * leave the action to a brain (authorizationRoute), with the custom rule named for it; otherwise Human. A worker's
+   * request goes to the brain that assigned the task it asks about, in that task's thread; a worker's outside such a
+   * task always goes to Human, and asking that one for the brain is refused with the reason. A brain's own request goes
+   * to another online brain of the project, never back to the brain asking (peerFor); with none, to Human.
    */
-  private route(actor: Agent, rootId: string | null, action: AuthorizationRequestAction, wanted: AuthorizationApproverRole | undefined,
-    reference: AuthorizationRuleReference | undefined): { brain: Agent; rule?: string } | null {
-    const task = actor.role === "worker" && rootId ? this.db.prepare(`SELECT json_extract(snapshot, '$.assignerId') AS assignerId
+  private route(actor: Agent, channel: Channel, rootId: string | null, action: AuthorizationRequestAction,
+    wanted: AuthorizationApproverRole | undefined, reference: AuthorizationRuleReference | undefined): Route {
+    const human: Route = { brain: null, channel, rootId };
+    if (actor.role === "brain") {
+      const route = authorizationRoute(this.deps.authorization.snapshot(actor.projectId), action, wanted, reference, "another brain");
+      if ("refused" in route) throw new HiveError(route.status, route.refused);
+      if (route.approver === "human") return human;
+      return { ...human, ...this.peerFor(actor, channel, rootId), peer: true, ...(route.rule !== undefined ? { rule: route.rule } : {}) };
+    }
+    const task = rootId ? this.db.prepare(`SELECT json_extract(snapshot, '$.assignerId') AS assignerId
       FROM task_records WHERE id = ? AND worker_id = ?`).get(rootId, actor.id) as { assignerId: string } | undefined : undefined;
     const brain = task ? this.deps.identity.findAgent(task.assignerId) : null;
     if (!brain || brain.role !== "brain") {
-      if (wanted === "brain") throw new HiveError(400, actor.role === "worker"
-        ? "Only a request in the thread of a task a brain assigned you goes to that brain: ask without approver, for Human"
-        : "A brain's own authorization requests go to Human: ask without approver");
-      return null;
+      if (wanted === "brain")
+        throw new HiveError(400, "Only a request in the thread of a task a brain assigned you goes to that brain: ask without approver, for Human");
+      return human;
     }
     const route = authorizationRoute(this.deps.authorization.snapshot(actor.projectId), action, wanted, reference);
     if ("refused" in route) throw new HiveError(route.status, route.refused);
-    return route.approver === "brain" ? { brain, ...(route.rule !== undefined ? { rule: route.rule } : {}) } : null;
+    return route.approver === "brain" ? { ...human, brain, ...(route.rule !== undefined ? { rule: route.rule } : {}) } : human;
+  }
+
+  /**
+   * The brain that decides a brain's own request the rules leave to a brain, and where it is posted: another online
+   * brain of the project, never `actor`, the one heard from most recently among those that can read the conversation it
+   * is asked in (`channel`), so it stays there. When none of them can (a DM with Human, a task thread in a DM with a
+   * worker), the one heard from most recently that reads the project's #brains, where the request is posted instead.
+   * With no other brain online (or none that reads #brains, or #brains archived), Human decides it, where it was asked.
+   */
+  private peerFor(actor: Agent, channel: Channel, rootId: string | null): Pick<Route, "brain" | "channel" | "rootId"> {
+    const brains = (this.db.prepare(`SELECT id FROM agents WHERE project_id = ? AND role = 'brain' AND id != ? AND online = 1
+      AND removed_at IS NULL AND archived_at IS NULL ORDER BY last_seen_at DESC, created_at, id`).all(actor.projectId, actor.id) as { id: string }[])
+      .map(row => this.deps.identity.getAgent(row.id)).filter(brain => !offline(brain));
+    const reader = brains.find(brain => this.deps.channels.canSeeChannel(brain, channel));
+    if (reader) return { brain: reader, channel, rootId };
+    const room = this.db.prepare(`SELECT id FROM channels WHERE project_id = ? AND type = 'brains'
+      ORDER BY lower(name) = 'brains' DESC, created_at, id LIMIT 1`).get(actor.projectId) as { id: string } | undefined;
+    const brainsChannel = room && !this.deps.archives.archived(room.id) ? this.deps.channels.getChannel(room.id) : null;
+    const member = brainsChannel && this.deps.channels.canPost(actor, brainsChannel)
+      ? brains.find(brain => this.deps.channels.canSeeChannel(brain, brainsChannel)) : undefined;
+    return member ? { brain: member, channel: brainsChannel!, rootId: null } : { brain: null, channel, rootId };
   }
 
   /** Whether an authorization request is still bound to its task (BOUND); any other set always is. */
   private bound(messageId: string): boolean {
-    return Boolean(this.db.prepare(`SELECT 1 FROM question_sets q JOIN messages m ON m.id = q.message_id
-      WHERE q.message_id = ? AND ${BOUND}`).get(messageId));
+    return Boolean(this.db.prepare(`SELECT 1 FROM question_sets q WHERE q.message_id = ? AND ${BOUND}`).get(messageId));
   }
 
   /**
@@ -384,14 +432,15 @@ export class QuestionService {
   }
 
   /**
-   * The brain's decision on a worker's authorization request the rules leave to it (docs/authorization-rules.md):
-   * approve or deny, with an optional reason. Posted like Human's answer, as a reply in the task thread addressed to
-   * the worker, so it reaches the worker and the task timeline. Only that brain decides, once, and not after the
+   * A brain's decision on an authorization request the rules leave to it (docs/authorization-rules.md): a worker's
+   * request about the task that brain assigned, or another brain's own request. Approve or deny, with an optional
+   * reason. Posted like Human's answer, as a reply in the request's thread addressed to the agent that asked, so it
+   * reaches that agent and, in a task thread, the task timeline. Only that brain decides, once, and not after the
    * request escalated to Human; the same decision again answers the same. The deadline holds at the decision itself:
    * a request past it goes to Human now, even before the sweep comes by (or after a restart), and the brain is refused.
    */
   decide(actor: Agent, messageId: string, raw: unknown): DecideAuthorizationResult {
-    if (actor.role !== "brain") throw new HiveError(403, "Only the brain that assigned the task decides a worker's authorization request");
+    if (actor.role !== "brain") throw new HiveError(403, "Only the brain the rules leave an authorization request to decides it");
     const input = validated(decideAuthorizationSchema, raw);
     const at = now();
     this.escalate(at, messageId);
@@ -401,7 +450,7 @@ export class QuestionService {
       const visible = question && this.deps.channels.canSeeChannel(actor, this.deps.channels.getChannel(question.channelId));
       if (!row || !question || !visible) throw new HiveError(404, "Authorization request not found");
       if (row.approver_id !== actor.id)
-        throw new HiveError(403, "This authorization request is not yours to decide: the rules leave it to Human, or it is not about a task you assigned");
+        throw new HiveError(403, "This authorization request is not yours to decide: the rules leave it to Human, or to another brain");
       const decision = input.decision === "approve" ? "approved" : "denied";
       const result = (answer: Message, duplicate: boolean): DecideAuthorizationResult => ({ ok: true, questionId: question.id,
         questionSeq: question.seq, decision, id: answer.id, seq: answer.seq, ...(duplicate ? { duplicate: true as const } : {}) });
@@ -469,18 +518,18 @@ export class QuestionService {
 
   /**
    * Sends to Human every request the rules leave to a brain that the brain has not decided: after
-   * BRAIN_APPROVAL_TIMEOUT_MS (`timeout`), or as soon as that brain is offline or gone from the hive (`offline`). From
-   * then on it is in Needs you, Human decides it and the brain no longer may. The server runs it when it starts, on its
-   * sweep and as soon as a brain goes offline; `decide` runs it for the request it decides (`only`). A test passes `at`.
-   * Returns how many it escalated.
+   * BRAIN_APPROVAL_TIMEOUT_MS (`timeout`), or as soon as that brain is offline, gone from the hive or no longer able to
+   * read the conversation the request is in (`offline`: BRAIN_AWAY). From then on it is in Needs you, Human decides it
+   * and the brain no longer may. The server runs it when it starts, on its sweep and as soon as a brain goes offline;
+   * `decide` runs it for the request it decides (`only`). A test passes `at`. Returns how many it escalated.
    */
   escalate(at = now(), only?: string): number {
     return this.deps.storage.transaction(() => {
-      const rows = this.db.prepare(`SELECT q.message_id AS id, CASE WHEN ${BRAIN_OFFLINE} THEN 'offline' ELSE 'timeout' END AS reason
+      const rows = this.db.prepare(`SELECT q.message_id AS id, CASE WHEN ${BRAIN_AWAY} THEN 'offline' ELSE 'timeout' END AS reason
         FROM question_sets q CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id
           JOIN agents a ON a.id = q.asker_id LEFT JOIN agents b ON b.id = q.approver_id
         WHERE q.answered_at IS NULL AND q.approver_id IS NOT NULL AND q.escalated_at IS NULL AND ${REACHABLE}
-          AND (q.created_at <= ? OR ${BRAIN_OFFLINE}) AND (? IS NULL OR q.message_id = ?)`)
+          AND (q.created_at <= ? OR ${BRAIN_AWAY}) AND (? IS NULL OR q.message_id = ?)`)
         .all(at - BRAIN_APPROVAL_TIMEOUT_MS, only ?? null, only ?? null) as { id: string; reason: AuthorizationEscalation }[];
       const mark = this.db.prepare("UPDATE question_sets SET escalated_at = ?, escalation = ? WHERE message_id = ? AND escalated_at IS NULL");
       for (const row of rows) mark.run(at, row.reason, row.id);

@@ -718,7 +718,7 @@ function questionNotice(set: QuestionDigest, project: string): NeedsYouNotice {
   const first = set.questions[0] ?? set.body;
   // An authorization request's one question is the action and what the agent wants to do with it. One the rules left to
   // a brain says first why it came to Human instead, so the words that may be cut are the agent's.
-  const escalated = set.escalated ? `${set.escalated.from} ${set.escalated.reason === "offline" ? "is offline" : "did not answer"} · ` : "";
+  const escalated = set.escalated ? `${set.escalated.from} ${set.escalated.reason === "offline" ? "is offline or out of the conversation" : "did not answer"} · ` : "";
   return { id: `question:${set.id}`, title: noticeText(`${set.authorName} ${set.authorization ? "asks for authorization" : "asks"} · ${project}`, 120),
     body: noticeText(`${escalated}${first}${set.questions.length > 1 ? ` (+${set.questions.length - 1} more)` : ""}`, 240) };
 }

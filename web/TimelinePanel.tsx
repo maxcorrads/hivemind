@@ -20,7 +20,7 @@ function label(event: TimelineView['events'][number]) {
 
 /** When and why a request the rules leave to a brain went to Human instead. */
 function escalation(escalated: { at: number; reason: 'timeout' | 'offline' }) {
-  return `${new Date(escalated.at).toLocaleTimeString()} · escalated to Human: ${escalated.reason === 'offline' ? 'the brain was offline' : 'the brain did not answer in time'}`;
+  return `${new Date(escalated.at).toLocaleTimeString()} · escalated to Human: ${escalated.reason === 'offline' ? 'the brain was offline or could no longer read the conversation' : 'the brain did not answer in time'}`;
 }
 
 export function TimelinePanel({ taskId }: { taskId: string }) {

@@ -105,11 +105,12 @@ it rereads them when they changed. Anything a rule does not allow comes to you a
 **Approve** / **Deny** card in the agent's task thread and in [Needs you](#needs-you), with a macOS notification. You
 can also answer in your own words; they authorize the action only if they plainly allow it, under the conditions they
 state ("Yes, after the release tag"). With **Brain approves**, a worker's request goes to the brain that assigned its
-task instead, which approves or denies it in the thread; it comes to you, in Needs you, if that brain does not answer
-within 10 minutes or is offline, and a brain's own requests always come to you. The decision is recorded on the task's
-timeline, and a request closes if its task goes to another worker or is cancelled before anyone answers. Rules are
-instructions with an audit trail, not a sandbox: what an agent can run is limited only by its CLI's own permissions.
-See [Authorization rules](authorization-rules.md).
+task instead, which approves or denies it in the thread, and a brain's own request (a push, a draft pull request) to
+another brain of the project that is online; it comes to you, in Needs you, if that brain does not answer within 10
+minutes or is offline, or if no other brain is online. The rules cover brains' own actions as they cover workers'.
+The decision is recorded on the task's timeline, and a request closes if its task goes to another worker or is
+cancelled before anyone answers. Rules are instructions with an audit trail, not a sandbox: what an agent can run is
+limited only by its CLI's own permissions. See [Authorization rules](authorization-rules.md).
 
 ## Pull requests
 

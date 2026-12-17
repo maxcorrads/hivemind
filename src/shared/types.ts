@@ -219,9 +219,10 @@ export type WaitMailItem = {
   /** What a pull request your task watches did: checks finished, a conflict, a review, a merge or a close. */
   pullRequest?: PullRequestEvent;
   /**
-   * A worker's authorization request the rules leave to you, the brain that assigned its task: decide it with
-   * decide_authorization, passing messageId as questionId (docs/authorization-rules.md). `rule` is the custom rule the
-   * worker relies on, when it named one; `contractVersion` the task contract it asked under.
+   * An authorization request the rules leave to you: a worker's, as the brain that assigned its task, or another
+   * brain's own. Decide it with decide_authorization, passing messageId as questionId (docs/authorization-rules.md).
+   * `rule` is the custom rule the request relies on, when it named one; `contractVersion` the task contract a worker
+   * asked under.
    */
   authorizationRequest?: AuthorizationRequest & { contractVersion?: number };
   messageId: string;

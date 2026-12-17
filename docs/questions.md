@@ -66,12 +66,15 @@ Rules:
   which is opened if needed. A worker always names the channel, normally with the `threadId` of its task: a worker
   never opens a DM with Human, and asking does not change that. An authorization request is bound to its task: in a
   task thread only its worker or assigning brain asks, and a worker with an unfinished task must ask in a task thread
-  (see [Authorization rules](authorization-rules.md#authorization-requests)).
+  (see [Authorization rules](authorization-rules.md#authorization-requests)). A brain's own request that another brain
+  decides is posted in #brains instead when that brain cannot read where it is asked (the brain's DM with Human, say):
+  the result's `channelId` and `rootId` always say where the set is, and the answer comes there
+  ([Brain approves](authorization-rules.md#brain-approves)).
 - **Who is told.** Human is the only recipient. No agent is woken: other members of the channel read the set in its
   history, as they read any message there. `ask_human` is the one way a worker addresses Human first. The exception
-  is an authorization request the rules leave to the brain that assigned the task: it is addressed to that brain, and
-  comes to Human only if that brain does not decide it in time or is offline
-  ([Brain approves](authorization-rules.md#brain-approves)).
+  is an authorization request the rules leave to a brain (the one that assigned the task, or for a brain's own request
+  another brain of the project): it is addressed to that brain, and comes to Human only if that brain does not decide
+  it in time, is offline or can no longer read it ([Brain approves](authorization-rules.md#brain-approves)).
 - **Retries.** The MCP tool chooses a `requestId` when none is given and returns it. The same key with the
   same questions, channel and thread returns the set already posted, with `duplicate: true` and its current
   `status`; with anything else it is refused (409). A refusal (4xx) posted nothing. After a timeout or a server
@@ -148,7 +151,9 @@ answer in the thread shows Human's on its card. The same card shows in the conve
 ## Answering
 
 The set shows as a card in the channel or thread and in [Needs you](needs-you.md). **For you** lists an open set in
-one line ("Atlas asks you a question", "Forge asks for authorization") with **Answer in Needs you**; once it is
+one line ("Atlas asks you a question", "Forge asks for authorization") with **Answer in Needs you**; an authorization
+request still with the brain the rules leave it to is not in Needs you yet, so its line names that brain and opens the
+thread instead ("Forge asks for authorization · Waiting for Atlas · Open thread"), where you may decide it first. Once it is
 answered or closed, For you shows its card with the answer, as the conversation does. Hivemind Server.app raises a macOS notification for a new set, once, that says who asks and
 the first question; clicking it opens Needs you. The page itself raises no notification for a set.
 
