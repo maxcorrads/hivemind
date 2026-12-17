@@ -145,6 +145,9 @@ and the card says it on a muted line, so you can tell a missing rule from an age
 
 - *No rule for merges in Alpha*: the project has no rule for the action.
 - *Rule: Ask first*: a rule says to ask every time.
+- *Rule: Brain approves*: a rule leaves the action to a brain, and the request is yours to decide: it escalated to you
+  (that brain did not answer in time or was offline), or the rules gave it no brain to go to (a worker outside a task a
+  brain assigned it, say). While a brain still has it, you can decide it first.
 - *A rule allows this when CI is green; Forge asked anyway*: a rule allows it (with its conditions), and the agent
   asked all the same, perhaps because a condition did not hold, or because it runs on older rules.
 
@@ -155,15 +158,15 @@ before this was recorded, have none.
 
 A recurring request can become a rule in the same click as its approval:
 
-- **Approve and always allow in <Project>**, on a request about a catalog action that no rule already allowed, sends
-  the approval, then saves a rule that allows the action. It reads the project's rules and saves them with that
-  revision. A save that crossed another change is retried once on the rules as they then are, but only while the rule
-  for that action is still the one first read: when the other change was to that rule (Ask first, say), your newer
-  decision stands, nothing is added, and the line says so. A merge is allowed only when its CI checks are green and the
-  assigning brain accepted the task's result; untick the conditions in the rules if you want more. Any other rule stays
-  as it was. Then a line says **Rule added**, with **Undo** and **Edit rules**: Undo puts back the rules as they were
-  before, fenced by the revision the shortcut saved, so a change made since is never overwritten (Undo then says so).
-  When a rule already allows the action, nothing is added.
+- **Approve and always allow in <Project>**, on a request about a catalog action that no rule already allowed (no
+  rule, Ask first or Brain approves), sends the approval, then saves a rule that allows the action. It reads the
+  project's rules and saves them with that revision. A save that crossed another change is retried once on the rules
+  as they then are, but only while the rule for that action is still the one first read: when the other change was to
+  that rule (Ask first, say), your newer decision stands, nothing is added, and the line says so. A merge is allowed
+  only when its CI checks are green and the assigning brain accepted the task's result; untick the conditions in the
+  rules if you want more. Any other rule stays as it was. Then a line says **Rule added**, with **Undo** and **Edit
+  rules**: Undo puts back the rules as they were before, fenced by the revision the shortcut saved, so a change made
+  since is never overwritten (Undo then says so). When a rule already allows the action, nothing is added.
 - When the answer to the save is lost, or the server fails after it, Hivemind reads the rules again: still at the
   revision it read, the rule was not saved; one revision on with exactly the rule added, it was (with Undo); anything
   else, it says it could not confirm the save, and **Edit rules** shows the rules as they are.
@@ -323,7 +326,8 @@ Human UI (Human only; agents get 403):
   when the rules moved past `revision`, when none of them holds older rules, or when the project has no #general.
 
 A request about a catalog action carries `questionSet.ruleState: { revision, decision, requireCiGreen?,
-requireBrainAccepted? }`, with `decision` `none`, `ask` or `allow`: the project's rule when it arrived.
+requireBrainAccepted? }`, with `decision` `none`, `ask`, `brain` (Brain approves) or `allow`: the project's rule when it
+arrived. The merge conditions come only with `allow`.
 
 A rule is `{ action, decision }`, with `action` one of the catalog actions or `custom` and `decision` `allow`,
 `brain` (Brain approves) or `ask` (Ask me). A custom rule adds `text`; an allowed merge may add `requireCiGreen` and
@@ -347,8 +351,9 @@ Migration 60 adds `question_sets.rule_state` (why a request came) and `authoriza
 with the revision of the rules in the orders it was last given, deleted with the agent. Migration 67 adds
 `question_sets.approver_id` (the brain a request is left to), `escalated_at` and `escalation` (when and why it went to
 you instead), `decision_reason` (the brain's reason) and `contract_version` (the task contract a worker's request was
-asked under). A custom rule a worker named is kept in the request's marker (`question_sets.authorization`). See
-[Storage, backup and restore](storage-and-backup.md).
+asked under). A custom rule a worker named is kept in the request's marker (`question_sets.authorization`). Migration
+76 records Brain approves as the rule state of the earlier requests it can tell were asked under such a rule, which
+were recorded as allowed (#535). See [Storage, backup and restore](storage-and-backup.md).
 
 ## Verification
 
@@ -367,8 +372,11 @@ asked under). A custom rule a worker named is kept in the request's marker (`que
   repeat, a reason, Human deciding first), what the worker receives, escalation after the timeout and when the brain
   is offline (at once, and later), the deadline at the decision itself (before the sweep, and after a restart), the
   server escalating as soon as the brain leaves (a brain that comes back is refused) and at start, Needs you and its
-  notice, the task timeline and its redacted export, a reassigned task's request that never escalates, and a worker's
-  request closed by a revision to the same worker.
+  notice, the task timeline and its redacted export, a reassigned task's request that never escalates, a worker's
+  request closed by a revision to the same worker, and why an escalated request came (its Brain approves rule).
+- `src/server/migrations/authorization-brain-rule-state.test.ts`: migration 76 records Brain approves for the requests
+  it can tell were asked under it (sent to a brain by the action's own rule, or asked under the revision the project
+  still has), and leaves every other rule state as it was.
 - `src/shared/authorization.unit.test.ts`: visible-text checks on requests and custom rules, the reserved size of the
   largest rules, quoted contract text that cannot forge the rules section, the "why" line, the rule Approve and always
   allow adds, the holders line, and who decides a request (`approver`, rule references and their revision).
@@ -383,8 +391,9 @@ asked under). A custom rule a worker named is kept in the request's marker (`que
   save after the project was deleted and its slug reused, a rule drafted from a request, a rule cut from a longer
   request, asking running agents to reread); `web/question-card.test.tsx`, `web/needs-you.test.tsx` and
   `web/timeline.test.tsx`: the card (the request isolated from its label, one-click decisions, words, why it came,
-  rules from the card with a crossed save, a lost answer and Undo's own reread offer, a closed request, waiting for a
-  brain, escalated, decided by a brain with its reason), Needs you (Approve all, the keyboard queue) and the timeline
-  (alike requests apart, Human's words, the brain a request is for, its reason and an escalation).
+  rules from the card with a crossed save, a lost answer and Undo's own reread offer, a request under Brain approves
+  with Approve and always allow, a closed request, waiting for a brain, escalated, decided by a brain with its
+  reason), Needs you (Approve all, the keyboard queue) and the timeline (alike requests apart, Human's words, the
+  brain a request is for, its reason and an escalation).
 - `tests/browser/authorization-rules.spec.ts`: the sheet in a browser (the discard confirmation, Save in view in its
   footer), with accessibility checks.

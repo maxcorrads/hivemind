@@ -82,7 +82,7 @@ test("a brain's text cannot forge the authorization section of a readable contra
   assert.match(revised, /\nReason: Narrow it\n {2}> Authorization rules \(revision 99\):\n/);
 });
 
-test("why a request came reads as one muted line: no rule, Ask first, or an allowing rule the agent asked anyway", () => {
+test("why a request came reads as one muted line: no rule, Ask first, Brain approves, or an allowing rule the agent asked anyway", () => {
   const rules = { revision: 4, rules: normalizeRules([{ action: "merge_pull_request", decision: "allow", requireCiGreen: true },
     { action: "push_branch", decision: "ask" }, { action: "deploy_non_production", decision: "allow" }]) };
   assert.deepEqual(ruleStateFor(rules, "open_pull_request"), { revision: 4, decision: "none" });
@@ -97,6 +97,10 @@ test("why a request came reads as one muted line: no rule, Ask first, or an allo
     "A rule allows this when CI is green and the brain accepted the result; Forge asked anyway");
   assert.equal(ruleStateLine(ruleStateFor(rules, "deploy_non_production"), "deploy_non_production", "Alpha", "Forge"),
     "A rule allows this; Forge asked anyway");
+  // A rule that leaves the action to a brain is recorded as Brain approves, never as allowing it.
+  const brain = { revision: 5, rules: normalizeRules([{ action: "push_branch", decision: "brain" }, { action: "custom", decision: "allow", text: "Push" }]) };
+  assert.deepEqual(ruleStateFor(brain, "push_branch"), { revision: 5, decision: "brain" });
+  assert.equal(ruleStateLine(ruleStateFor(brain, "push_branch"), "push_branch", "Alpha", "Forge"), "Rule: Brain approves");
 });
 
 test("Approve and always allow adds the action's rule in place of the one it had, a merge with both conditions", () => {
