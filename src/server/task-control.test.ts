@@ -77,3 +77,71 @@ test('accepted review archives the task-bound worker automatically; Human cancel
   assert.equal(cancelled.task.state, 'cancelled');
   assert.equal(f.hive.identity.getAgent(fixed.id).archivedAt, undefined);
 });
+
+test('the assigning brain cancels its task with a reason in the thread, then releases or replaces its worker (#541)', t => {
+  const f = fixture(t), taskId = f.requested.task.id, worker = f.joined.agent;
+  const release = () => f.hive.workerOrchestration.release(f.activeBrain, { worker: worker.name, reason: 'Not listening' });
+  const cancel = (actor: typeof worker, action: unknown, requestId = randomUUID(), expectedRevision = f.current().revision) =>
+    f.hive.tasks.event(actor, taskId, { requestId, expectedRevision, action });
+  const reason = 'The worker stopped listening four hours ago';
+  f.hive.tasks.event(worker, taskId, { requestId: randomUUID(), expectedRevision: f.current().revision, action: { type: 'accept' } });
+  // Before: the brain could neither release its worker nor stop the task.
+  assert.throws(release, /Finish, cancel or revise the task before releasing its worker/);
+  // Only the brain that assigned the task cancels it, with a reason; the worker and another brain cannot.
+  const other = f.hive.identity.join({ role: 'brain', project: 'project' }).agent;
+  f.hive.channels.invite(f.activeBrain, f.current().channelId, [other.name]);
+  assert.throws(() => cancel(other, { type: 'cancel', reason }), /assigning brain or the assigned worker/);
+  assert.throws(() => cancel(worker, { type: 'cancel', reason }), /assigning brain or the assigned worker/);
+  assert.throws(() => cancel(f.activeBrain, { type: 'cancel' }), status(400), 'a cancel gives its reason');
+  assert.throws(() => cancel(f.activeBrain, { type: 'cancel', reason: ' ' }), status(400));
+  const revision = f.current().revision, id = randomUUID();
+  assert.throws(() => cancel(f.activeBrain, { type: 'cancel', reason }, id, revision - 1), status(409), 'fenced by revision');
+  assert.equal(f.current().state, 'accepted');
+  assert.equal(f.hive.identity.getAgent(worker.id).archivedAt, undefined);
+
+  const cancelled = cancel(f.activeBrain, { type: 'cancel', reason }, id, revision);
+  assert.equal(cancelled.task.state, 'cancelled');
+  assert.equal(cancelled.task.cancellation?.reason, reason);
+  assert.equal(cancelled.task.revision, revision + 1);
+  // The reason is in the task's thread, to its worker, from the brain.
+  assert.equal(cancelled.message.threadId, taskId);
+  assert.equal(cancelled.message.authorId, f.activeBrain.id);
+  assert.equal(cancelled.message.body.split('\n')[1], `The assigning brain cancelled this task. Stop work immediately. Reason: ${reason}`);
+  assert.ok(cancelled.message.recipientIds?.includes(worker.id));
+  assert.deepEqual(cancelled.message.taskEvent?.action, { type: 'cancel', reason });
+  assert.equal(cancelled.message.taskEvent?.actorRole, 'brain');
+  // Like Human's cancel, it closes the task-bound worker in the same transaction.
+  assert.ok(f.hive.identity.getAgent(worker.id).archivedAt);
+  const kill = f.hive.launcherQueue.next('http://127.0.0.1:7520');
+  assert.ok(kill && kill.kind === 'kill');
+  // An exact retry returns it; a finished task is not cancelled again, by the brain or by Human.
+  assert.equal(cancel(f.activeBrain, { type: 'cancel', reason }, id, revision).duplicate, true);
+  assert.throws(() => cancel(f.activeBrain, { type: 'cancel', reason: 'Again' }), /Task is already finished/);
+  assert.throws(() => f.control({ type: 'cancel', reason: 'Again' }), /Task is already finished/);
+  assert.equal(f.current().revision, revision + 1);
+
+  // Then release_worker works, and the task can go to a new worker.
+  assert.equal(release().archived, true);
+  f.hive.launcherQueue.result(kill.id, { status: 'killed' });
+  const replaced = f.hive.workerOrchestration.request(f.activeBrain, { requestId: randomUUID(), template: 'worker',
+    taskId, expectedRevision: f.current().revision, contract });
+  assert.equal(replaced.task.state, 'sent');
+  assert.notEqual(replaced.task.workerId, worker.id);
+  assert.equal(replaced.task.cancellation, undefined);
+});
+
+test("a brain's cancel leaves a fixed worker an available identity; Human still cancels a brain's task", t => {
+  const f = fixture(t);
+  const fixed = f.hive.identity.join({ role: 'worker', seniority: 'mid', project: 'project' }).agent;
+  const assign = (requestId: string) => f.hive.tasks.assign(f.activeBrain, { requestId, worker: fixed.name, contract }).task;
+  const first = assign('fixed-first');
+  const cancelled = f.hive.tasks.event(f.activeBrain, first.id,
+    { requestId: randomUUID(), expectedRevision: first.revision, action: { type: 'cancel', reason: 'No longer needed' } });
+  assert.equal(cancelled.task.state, 'cancelled');
+  assert.equal(f.hive.identity.getAgent(fixed.id).archivedAt, undefined);
+  // Human keeps the control over every task.
+  const second = assign('fixed-second');
+  assert.equal(f.hive.tasks.control(f.human, second.id, { requestId: randomUUID(), expectedRevision: second.revision,
+    action: { type: 'cancel', reason: 'Human stops it' } }).message.body.split('\n')[1],
+  'Human cancelled this task. Stop work immediately. Reason: Human stops it');
+});

@@ -29,6 +29,17 @@ worker receive it through normal delivery.
 - `{type:"cancel", reason}` cancels immediately. A task-bound worker is archived and its session is queued for closure;
   a fixed worker receives the event and remains an available identity.
 
+The brain that assigned a task can cancel it too (#541), with the same action sent as a task event (`task_event`
+`{type:"cancel", reason}`, `POST /api/agent/tasks/:id/events`), fenced by revision and request ID like its other events.
+Its reason enters the task thread, and the cancel does what Human's does: the worker is told to stop at once, a
+task-bound worker is archived and its session queued for closure, and `release_worker` then succeeds. The brain uses it
+when the work must stop, such as a worker that stopped listening for hours, where until now it could only revise the
+task; it can then give the task to a new worker with `request_worker` and `taskId`. No other brain and no worker can
+send it (403), a finished task is not cancelled again (409), and `POST /api/ui/tasks/:id/control` stays Human's alone:
+Human keeps every control it had, over every task. The thread says who cancelled ("Human cancelled this task" or "The
+assigning brain cancelled this task"), and [Supervision](supervision.md#resolved-by-you-and-left-otherwise) counts only
+Human's cancel as Human's.
+
 Cancel is Human's one task control. Pause (soft or hard), resume and the hard stop were removed (#474): none was used.
 The server refuses them, their events stay readable in a task's thread, and migration 72 puts a task Human had paused
 back in the state its pause held, or cancels it where the pause held a stop: a hard pause had closed the worker's

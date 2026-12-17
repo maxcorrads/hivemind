@@ -481,8 +481,8 @@ It is not repeatable: the same call after a close, a refusal, or the end of a ta
 watch again, under a new id. Why the four destructive ones: `join` with `resume` cuts off the earlier session of
 that name; `relaunch_worker` closes a worker's terminal to
 start it again with a wider permission profile ([Worker templates](worker-templates.md#permissions));
-`release_worker` archives a worker and closes its terminal; an accepted review sent with `task_event` archives a
-task-bound worker and closes its terminal.
+`release_worker` archives a worker and closes its terminal; an accepted review or the assigning brain's cancel sent
+with `task_event` archives a task-bound worker and closes its terminal.
 
 One thing is left out on purpose: **bookkeeping.** Every request records its caller's presence (`last_seen_at`,
 `online`) and its activity and traffic counters, which live in memory. A `whoami` that asks for the standing orders
@@ -531,20 +531,23 @@ were removed, on 2026-12-16 after `task_event`'s `block` gained its optional `re
 permission notes of `worker_templates` and `fetch_file` were added, and with `ask_human` and its authorization marker,
 then with `ask_human`'s file fields (#457), again on 2026-12-16 after the slimming of #471, without
 `set_thread_status` (#472), which took 421 bytes from every list, after six rarely used tools were removed (#473),
-with `watch_pr` (#466), with `decide_authorization` and the authorization marker's `approver` and `rule` (#467), and
-without task dependencies, the `reject` action, `send`'s `traceId` and `react`'s `present` (#474).
+with `watch_pr` (#466), with `decide_authorization` and the authorization marker's `approver` and `rule` (#467),
+without task dependencies, the `reject` action, `send`'s `traceId` and `react`'s `present` (#474), and on 2026-12-17
+with `task_event`'s `cancel` for the assigning brain (#541).
 
-| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Without `set_thread_status` (2026-12-16) | After #473 (2026-12-16) | With `watch_pr` (2026-12-16) | With `decide_authorization` (2026-12-16) | Now, after #474 (2026-12-16) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes | 16 tools, 15 875 bytes | 16 tools, 16 135 bytes | 16 tools, 15 490 bytes |
+| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Without `set_thread_status` (2026-12-16) | After #473 (2026-12-16) | With `watch_pr` (2026-12-16) | With `decide_authorization` (2026-12-16) | After #474 (2026-12-16) | Now, with the brain's cancel (2026-12-17) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes | 22 tools, 20 513 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes | 22 tools, 20 513 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes | 16 tools, 15 875 bytes | 16 tools, 16 135 bytes | 16 tools, 15 490 bytes | 16 tools, 15 715 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 802 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)
 a model needs to form the call, plus the authorization marker (its action names and the request), which added 272 bytes,
 and the `attachmentIds` of questions and options (#457), which added 177. `send` says that its result gives the
-file's id that `ask_human` takes (68 bytes).
+file's id that `ask_human` takes (68 bytes). The assigning brain's `cancel` in `task_event` (#541) costs 225 bytes in
+every list, the worker's included, since `task_event` is one tool for both: 190 for its shape in the schema
+(`{type:"cancel", reason}`) and 35 in the description, which lists every shape.
 `watch_pr` costs 592 bytes: a description of what it reports, and a schema of three plain fields (`number` is sent as a
 plain number, without the 56 bytes of safe-integer bounds an integer carries; the server checks the repository and
 the number in full). `decide_authorization` (#467) costs a brain 685 bytes,
@@ -584,7 +587,8 @@ The same test holds a budget per role. It was set about 3% above the sizes after
 bytes): 24 850 bytes with no role or for a brain, 17 000 for a worker (they were 27 450 and 18 950). With `ask_human`'s
 file fields the lists came to 421 and 208 bytes under them. Since then the budgets follow the lists down and keep that
 margin: 24 429 and 16 579 bytes without `set_thread_status`, 19 998 and 15 491 without the six tools #473 removed,
-20 590 and 16 083 with `watch_pr`, 21 535 and 16 343 with `decide_authorization` and the marker's new fields, and
-20 709 bytes with no role or for a brain, 15 698 for a worker, after #474. A new tool or a longer definition
-that passes it fails the test, so the list grows on purpose and not unnoticed. The largest tool that remains is
-`task_event` (about 6.8 KB): its `action` lists every shape, which models need to form the call.
+20 590 and 16 083 with `watch_pr`, 21 535 and 16 343 with `decide_authorization` and the marker's new fields,
+20 709 and 15 698 after #474, and 20 934 bytes with no role or for a brain, 15 923 for a worker, with the brain's
+`cancel` (#541). A new tool or a longer definition that passes it fails the test, so the list grows on purpose and not
+unnoticed. The largest tool that remains is `task_event` (6 500 bytes on 2026-12-17): its `action` lists every shape,
+which models need to form the call.

@@ -31,9 +31,11 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
  * expand_digest, get_task_timeline, job_event, clear_context and create_channel (#473); 20 169, 20 169 and 15 875 with
  * watch_pr (#466, 592 bytes); 21 114, 21 114 and 16 135 with decide_authorization, ask_human's approver and the custom
  * rule an approver "brain" request names (#467); 20 288, 20 288 and 15 490 without task dependencies, the reject action,
- * send's traceId and react's present (#474). A new tool or a longer definition raises them on purpose, not unnoticed.
+ * send's traceId and react's present (#474); 20 513, 20 513 and 15 715 with task_event's cancel for the assigning brain
+ * (#541, 225 bytes in every list: task_event is the worker's too). A new tool or a longer definition raises them on
+ * purpose, not unnoticed.
  */
-const BUDGET = { 'no role': 20_709, brain: 20_709, worker: 15_698 } as const;
+const BUDGET = { 'no role': 20_934, brain: 20_934, worker: 15_923 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);

@@ -23,18 +23,26 @@ const LONGEST_DAYS = Math.max(...Object.values(SUPERVISION_WINDOW_DAYS));
 const UNCHANGED = ["block", "checkpoint", ...LEGACY_CLAIM_ACTIONS].map(type => `'${type}'`).join(", ");
 /** The steps of a hard pause before #474: Human's pause asked the worker's session to stop, then saw it closed. */
 const HARD_STOP = new Set(["hard_stop_requested", "hard_stopped"]);
-/** The task events that could follow a pause before #474, until a resume or a cancel ended it (`UNCHANGED` apart). */
+/**
+ * The task events that could follow a pause before #474, until a resume or Human's cancel ended it (`UNCHANGED` apart).
+ * A brain's cancel (#541) came after the upgrade had ended every pause, so it is not one of them (`whilePaused`).
+ */
 const WHILE_PAUSED = new Set(["pause", "resume", "cancel", "launch", ...HARD_STOP]);
 /** The walk from a block reads a task's events this many at a time: most waits end within the first. */
 const WALK_PAGE = 16;
-/** The task events by which Human, not an agent, takes a task out of blocked: its task controls (a pause in history from before #474). */
+/**
+ * The task events by which Human, not an agent, takes a task out of blocked: its task controls (a pause in history from
+ * before #474), when Human sent them (`humanControl`). The assigning brain cancels with the same event (#541).
+ */
 const HUMAN_CONTROLS = new Set(["pause", "cancel"]);
 /** Channels whose untargeted mail reaches their members (notificationRoute): there it is to agents if an agent is there. */
 const MEMBER_MAIL = new Set(["dm", "private", "brains"]);
 
-/** A task event the walk from a block reads. */
-type WalkEvent = { position: number; messageId: string; requestId: string; type: string; mode: string | null; state: string | null;
-  of: string | null };
+/** A task event the walk from a block reads, and who sent it. */
+type WalkEvent = { position: number; messageId: string; requestId: string; actorId: string; type: string; mode: string | null;
+  state: string | null; of: string | null };
+const humanControl = (event: WalkEvent) => HUMAN_CONTROLS.has(event.type) && event.actorId === HUMAN_ID;
+const whilePaused = (event: WalkEvent) => WHILE_PAUSED.has(event.type) && (event.type !== "cancel" || event.actorId === HUMAN_ID);
 /** A short message's body is read for the status-check words; longer ones only count. */
 const STATUS_CHECK_READ_CHARS = STATUS_CHECK_MAX_CHARS * 4;
 
@@ -197,8 +205,8 @@ export class SupervisionStatistics {
    * each blocked task waited in Needs you: from the block that made it blocked to the event that took it out of Needs you
    * for good. A block while already blocked starts nothing, and neither does a relaunch of its worker (a `launch` event,
    * a wider profile or another model): the task stays blocked. The wait is Human's own resolution when Human's task
-   * control ended it (a cancel), otherwise the worker's or the brain's (accept, result, revise). A task no longer blocked
-   * without such an event (old history) has no duration.
+   * control ended it (a cancel), otherwise the worker's or the brain's (accept, result, revise, the brain's own cancel,
+   * #541). A task no longer blocked without such an event (old history) has no duration.
    *
    * History from before #474 may hold Human's pauses: a pause took the task out, but a resume that put it back to blocked
    * (at once when the pause was soft, once the worker relaunched when it was hard) continued the same wait, as Needs you
@@ -234,7 +242,7 @@ export class SupervisionStatistics {
     const all = this.db.prepare(`SELECT task_id AS taskId, rowid AS position FROM task_events INDEXED BY idx_task_events_block
       WHERE json_extract(envelope,'$.action.type') = 'block' AND task_id IN (SELECT value FROM json_each(?))
       ORDER BY task_id, rowid`).all(list) as Array<{ taskId: string; position: number }>;
-    const page = this.db.prepare(`SELECT rowid AS position, message_id AS messageId, request_id AS requestId,
+    const page = this.db.prepare(`SELECT rowid AS position, message_id AS messageId, request_id AS requestId, actor_id AS actorId,
         json_extract(envelope,'$.action.type') AS type, json_extract(envelope,'$.action.mode') AS mode,
         json_extract(envelope,'$.action.state') AS state, json_extract(envelope,'$.action.requestId') AS "of"
       FROM task_events WHERE task_id = ? AND rowid > ? AND json_extract(envelope,'$.action.type') NOT IN (${UNCHANGED})
@@ -254,7 +262,7 @@ export class SupervisionStatistics {
         const events = page.all(taskId, cursor) as WalkEvent[];
         for (const event of events) {
           cursor = Number(event.position);
-          if (paused && !WHILE_PAUSED.has(event.type)) {
+          if (paused && !whilePaused(event)) {
             // Migration 72 had ended the pause: Human's when it cancelled the task, else blocked again under this block.
             if (paused.mode === "hard" && paused.stopped && paused.resume === null) return { left, blocked: false, until: cursor };
             paused = null;
@@ -301,7 +309,7 @@ export class SupervisionStatistics {
     for (const episode of episodes) {
       const ended = episode.left ? times.get(episode.left.messageId) : undefined;
       const fate: Fate = ended !== undefined
-        ? { by: HUMAN_CONTROLS.has(episode.left!.type) ? "byYou" : "otherwise", ms: ended - Number(episode.block.at) }
+        ? { by: humanControl(episode.left!) ? "byYou" : "otherwise", ms: ended - Number(episode.block.at) }
         : episode.waiting ? "waiting" : "untimed";
       tally(episode.block.projectId, Number(episode.block.at), entry => appeared(entry, "blocked", fate));
     }

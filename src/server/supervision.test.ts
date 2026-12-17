@@ -390,6 +390,33 @@ test("a pause the removal of task pause ended: blocked again, the same wait to t
   assert.deepEqual(blocked("beta"), human);
 });
 
+test("the assigning brain's cancel ends a blocked task's wait as the brain's, not Human's (#541)", t => {
+  const f = fixture(t), now = Date.now();
+  const blocked = (slug: string) => f.scope(f.view(now), slug)["7d"].resolution.blocked;
+  const block = (brain: Agent, worker: Agent, at: number) => {
+    const task = f.assign(brain, worker, "Ship the importer");
+    f.event(worker, task, { type: "accept" });
+    f.at(f.event(worker, task, { type: "block", needed: "Which region?", reason: "decision" }).message.id, at);
+    return task;
+  };
+  const cancel = (brain: Agent, task: TaskSnapshot, at: number) =>
+    f.at(f.event(brain, task, { type: "cancel", reason: "The worker stopped listening" }).message.id, at);
+  // Blocked an hour ago, cancelled by its brain 20 minutes ago.
+  cancel(f.brainA, block(f.brainA, f.workerA, now - HOUR), now - 20 * MINUTE);
+  assert.deepEqual(blocked("alpha"), { appeared: 1, waiting: 0, byYou: none, otherwise: timed(1, 40 * MINUTE), untimed: 0 });
+  // Blocked, then paused softly by Human before #474: the upgrade put it back to blocked, so the brain's cancel since
+  // ends the wait from the block, and it is not Human's at the pause.
+  const held = block(f.brainB, f.workerB, now - 3 * HOUR);
+  legacyEvent(f.hive, held, { type: "pause", mode: "soft" }, now - 160 * MINUTE);
+  updateRows(f.hive, "task_records", { snapshot: JSON.stringify({ ...storedSnapshot(f.hive, "task_records", held.id), state: "paused",
+    pause: { requestId: randomUUID(), previousState: "blocked", requestedAt: now - 160 * MINUTE, graceUntil: null, mode: "soft" } }) },
+  { id: held.id });
+  rerunMigration(f.hive, "drop_task_pause_and_dependencies");
+  assert.equal(f.hive.tasks.get(f.human, held.id).state, "blocked");
+  cancel(f.brainB, held, now - HOUR);
+  assert.deepEqual(blocked("beta"), { appeared: 1, waiting: 0, byYou: none, otherwise: timed(1, 2 * HOUR), untimed: 0 });
+});
+
 test("tasks assigned in the window and the share reworked after a review", t => {
   const f = fixture(t), now = Date.now();
   const review = (task: TaskSnapshot, decision: "accepted" | "changes_requested") =>

@@ -41,7 +41,7 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   release_worker: writes({ destructive: true, repeatable: true }),
   get_handoffs: READS,
   get_task: READS,
-  // An accepted review archives a task-bound worker and closes its terminal.
+  // An accepted review, or the assigning brain's cancel, archives a task-bound worker and closes its terminal.
   task_event: writes({ destructive: true, repeatable: true }),
   // Records a watch in the hive. Server.app's later reads, with Human's own gh, change nothing on GitHub and only ever
   // read a repository that is a git remote of the project's worktree, which Human set: not one of the agent's choosing.
