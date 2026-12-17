@@ -27,8 +27,11 @@ test("authorization_brain_rule_state records Brain approves for the requests it 
   const rows: Array<[id: string, channel: string, asker: string, authorization: string | null, state: string | null, approver: string | null]> = [
     // Sent to the brain by the action's own rule: it was Brain approves, at any revision.
     ["toBrain", "c", "w", push, allowed(1), "b"],
-    // Sent to the brain under a custom rule the worker named: the action's own rule did allow it.
+    // Sent to the brain under a custom rule the worker named, at an older revision: the action's own rule may have
+    // allowed it then.
     ["underCustom", "c", "w", underCustom, allowed(1), "b"],
+    // The same at the revision the project still has: its rule for pushes then is the one stored, Brain approves.
+    ["underCustomCurrent", "c", "w", underCustom, allowed(2), "b"],
     // Human's, asked under the revision the project still has: its rule for pushes then is the one stored.
     ["current", "c", "b", push, allowed(2), null],
     // Human's, asked under an older revision: that revision's rules are not stored.
@@ -50,7 +53,8 @@ test("authorization_brain_rule_state records Brain approves for the requests it 
   const others = db.prepare("SELECT message_id, asker_id, authorization, approver_id, created_at FROM question_sets ORDER BY rowid").all();
 
   assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["authorization_brain_rule_state"]);
-  assert.deepEqual(states(), { ...before, toBrain: { revision: 1, decision: "brain" }, current: { revision: 2, decision: "brain" } });
+  assert.deepEqual(states(), { ...before, toBrain: { revision: 1, decision: "brain" }, underCustomCurrent: { revision: 2, decision: "brain" },
+    current: { revision: 2, decision: "brain" } });
   assert.deepEqual(db.prepare("SELECT message_id, asker_id, authorization, approver_id, created_at FROM question_sets ORDER BY rowid").all(), others,
     "only the rule state changes");
   // The card reads the rule as it was.
