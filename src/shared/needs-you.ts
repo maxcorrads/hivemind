@@ -206,6 +206,16 @@ export const promptCheckResultsSchema = z.object({
 export type PromptCheckResult = z.infer<typeof promptCheckResultsSchema>["results"][number];
 
 /**
+ * Whether a read shows the agent's CLI waiting at its composer, by the rule that decided it
+ * (docs/needs-you.md#screen-patterns): a `clear` read of an idle composer's footer (`footer.*`) or of Claude Code's input
+ * box (`composer.box`), the patterns' readiness `ready`. Not a running turn (`busy.*`), an exited CLI (`pane.shell`), a
+ * pane too small to show a running turn's status (`pane.small`), nor any other state.
+ */
+export function idleComposer(result: Pick<PromptCheckResult, "state" | "rule">): boolean {
+  return result.state === "clear" && (result.rule.startsWith("footer.") || result.rule === "composer.box");
+}
+
+/**
  * A finished job (docs/needs-you.md#finished-jobs): done or cancelled, and its finish not seen yet.
  * It waits for nothing, so it is not counted; it is listed apart, under Finished, and notified once like every item.
  * Its id names the finish (`done:<job id>:<the job's revision when it finished>`): a job that is reopened and finishes

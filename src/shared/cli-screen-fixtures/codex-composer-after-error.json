@@ -1,0 +1,22 @@
+{
+  "expect": {
+    "readiness": "ready",
+    "rule": "footer.shortcuts"
+  },
+  "fixture": 1,
+  "note": "Codex 0.178 at its composer after a turn that ended in an error, for which it ran no notify: the screen still reads its idle composer.",
+  "patterns": 2,
+  "screen": [
+    "› Fix the login form, then call the Hivemind wait tool",
+    "",
+    "",
+    "■ This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.",
+    "",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "  gpt-6 high · ~/code/app · Fix the login form",
+    "  ← for agents · ? for shortcuts                              ⚠ 2 warnings · f2 to view"
+  ]
+}

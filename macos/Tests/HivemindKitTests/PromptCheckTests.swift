@@ -69,6 +69,42 @@ struct BrokerPromptCheckTests {
     #expect(h.tmux.calls("set-buffer").isEmpty && h.tmux.calls("if-shell").isEmpty && h.tmux.calls("send-keys").isEmpty, "never typed")
   }
 
+  @Test func anIdleComposerOnAPaneTooSmallToShowARunningTurnIsReportedAsSuch() async {
+    let (h, expect) = await harness()
+    // Codex runs a turn in a pane four rows tall: its status line is above the top row, and what is left reads as its
+    // idle composer. The check says the pane is too small (the server takes that for no turn's end).
+    let clipped = ["› Ask Codex to do anything", "", "  98% context left · ? for shortcuts"].joined(separator: "\n")
+    #expect(WakeScreen.decide(clipped) == WakeDecision(.ready, rule: "footer.context-left"), "the screen alone cannot tell")
+    h.tmux.sessions["hm-acme-atlas"]!.screen = clipped
+    h.tmux.sessions["hm-acme-atlas"]!.rows = 4
+    #expect(await check(h, expect) == .clear(rule: "pane.small"))
+    // Its status cut at the right edge of a narrow pane.
+    h.tmux.sessions["hm-acme-atlas"]!.screen = ["• Working (1m 05s • esc to interr", "", "› Ask Codex to do anything", "",
+                                                "  98% context left · ? for shortc"].joined(separator: "\n")
+    h.tmux.sessions["hm-acme-atlas"]!.rows = 24
+    h.tmux.sessions["hm-acme-atlas"]!.columns = PromptCheck.turnMinColumns - 1
+    #expect(await check(h, expect) == .clear(rule: "pane.small"))
+    // Its status wrapped by the pane's width: a running turn on any pane.
+    h.tmux.sessions["hm-acme-atlas"]!.screen = ["• Working (1m 05s • esc to", "  interrupt)", "", "› Ask Codex to do anything", "",
+                                                "  98% context left · ? for shortcuts"].joined(separator: "\n")
+    #expect(await check(h, expect) == .clear(rule: "busy.interrupt"))
+    h.tmux.sessions["hm-acme-atlas"]!.rows = 4
+    #expect(await check(h, expect) == .clear(rule: "busy.interrupt"))
+    // A prompt is a prompt on any pane.
+    h.tmux.sessions["hm-acme-atlas"]!.screen = permissionScreen
+    guard case .prompt(_, let rule) = await check(h, expect) else { Issue.record("no prompt"); return }
+    #expect(rule == "prompt.do-you-want")
+    // From the smallest pane the check trusts, the idle composer is reported as such.
+    h.tmux.sessions["hm-acme-atlas"]!.screen = nil
+    h.tmux.sessions["hm-acme-atlas"]!.rows = PromptCheck.turnMinRows
+    h.tmux.sessions["hm-acme-atlas"]!.columns = PromptCheck.turnMinColumns
+    #expect(await check(h, expect) == .clear(rule: "footer.context-left"))
+    h.tmux.sessions["hm-acme-atlas"]!.rows = PromptCheck.turnMinRows - 1
+    #expect(await check(h, expect) == .clear(rule: "pane.small"))
+    // The broker log names that rule, as any other.
+    #expect(h.logs.contains("[broker] prompt check of hm-acme-atlas: clear (rule pane.small, patterns v\(CLIScreenPatterns.current.version))"))
+  }
+
   @Test func aSessionIsReadAtMostOnceAMinuteWhateverTheServerAsks() async {
     let (h, expect) = await harness()
     #expect(await h.broker.checkPrompt(atlas, expect: expect) == .clear(rule: "footer.context-left"))

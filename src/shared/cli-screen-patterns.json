@@ -1,6 +1,6 @@
 {
   "$comment": "How Hivemind reads a CLI's terminal screen (docs/needs-you.md#screen-patterns): Wake up's readiness check and the broker's prompt check. The macOS build embeds this file (macos/Sources/HivemindKit/Resources links to it); src/shared/cli-screen-fixtures holds the screens the tests read with it. Bump version with every change. Words are lowercase and matched anywhere in a line, lowercased.",
-  "version": 2,
+  "version": 3,
   "bottomLines": 24,
   "characters": {
     "composerPrompts": [">", "›", "▌", "❯"],
@@ -45,7 +45,7 @@
     { "id": "prompt.select-model", "kind": "prompt", "cli": ["claude", "codex"], "texts": ["select model", "select a model"],
       "about": "The model picker" },
     { "id": "busy.interrupt", "kind": "busy", "cli": ["claude", "codex"], "texts": ["esc to interrupt", "to interrupt)"],
-      "about": "A turn is running: both CLIs say how to interrupt it" },
+      "about": "A turn is running: both CLIs say how to interrupt it (read with the next line too, for words the pane's width wrapped)" },
     { "id": "footer.context-left", "kind": "footer", "cli": ["codex"], "texts": ["context left"],
       "about": "Codex's footer" },
     { "id": "footer.shortcuts", "kind": "footer", "cli": ["claude", "codex"], "texts": ["for shortcuts"],
@@ -70,6 +70,8 @@
     { "id": "composer.none", "kind": "unknown", "about": "No composer line at the bottom" },
     { "id": "pane.shell", "kind": "clear", "about": "Only a shell runs in the pane: the CLI exited" },
     { "id": "pane.copy-mode", "kind": "unknown", "about": "The pane is scrolled back (tmux copy mode)" },
+    { "id": "pane.small", "kind": "clear",
+      "about": "An idle composer on a pane too small to show a running turn's status for sure (the prompt check's turnMinRows and turnMinColumns): no prompt, and nothing said of the agent's turn" },
     { "id": "session.changed", "kind": "unknown", "about": "The session or its pane is not the one asked about" },
     { "id": "host.unreachable", "kind": "unknown", "about": "tmux could not be asked, on this Mac or on the host" },
     { "id": "check.rate-limited", "kind": "unknown", "about": "The session was checked a moment ago" }

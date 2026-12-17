@@ -1,6 +1,7 @@
 import {
   ACTIVITY_ACTION_GRACE_MS,
   ACTIVITY_ACTIVE_PUBLISH_MS,
+  ACTIVITY_SCREEN_IDLE_GAP_MS,
   ACTIVITY_STALL_HINT,
   ACTIVITY_STALL_MS,
   ACTIVITY_SUPERSEDED_HINT,
@@ -50,6 +51,18 @@ type Observation = {
   lastProgressAt: number | null;
   /** When its CLI last reported a finished turn (`/api/agent/turn-ended`); evidence only while nothing came after it. */
   turnEndedAt: number | null;
+  /**
+   * The broker's reads of its CLI waiting at its composer since its last progress, one after the other: the first and
+   * the latest. Any other read (a turn running, a prompt, a screen it cannot read, a pane too small to tell), or one
+   * more than ACTIVITY_SCREEN_IDLE_GAP_MS after the last, ends the run.
+   */
+  idleRun: { since: number; at: number } | null;
+  /**
+   * A finished turn its CLI did not report, as a read confirmed it (`idleRun`, screenChecked): evidence for the mail that
+   * waited then (`queueSince`) until the agent makes progress. Kept apart from a reported one, and never taken back by
+   * a read: a read only ever adds it.
+   */
+  screenTurnEnd: { since: number; queueSince: number } | null;
   /** The last time it listened: a wait admitted, or one that ended with its mail. Any other request is not listening. */
   lastListenAt: number | null;
   queueSince: number | null;
@@ -84,7 +97,8 @@ export class AgentActivityService {
     if (!value) {
       value = { createdAt: at, promptSince: null, hookPrompt: null, screenPrompt: null, checkedAt: null, screenReadAt: null,
         nextWaitToken: 0, activeWaitToken: null, superseded: false,
-        lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null, turnEndedAt: null, lastListenAt: null,
+        lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null, turnEndedAt: null, idleRun: null, screenTurnEnd: null,
+        lastListenAt: null,
         queueSince: null, queued: 0, queueCounted: false, current: null, stallSeenAt: null, lastLoggedState: null,
         publishedWorkAt: null, publishedAt: null };
       this.observations.set(id, value);
@@ -184,12 +198,22 @@ export class AgentActivityService {
    * prompt: the CLI waits at its composer, runs a turn, or exited), which also ends a prompt the hook reported before
    * that read; `unknown` proves nothing either way, so only the screen's own prompt goes. A read from before the agent's
    * last progress, or older than one already taken, is out of date and kept only as the time of the check.
+   *
+   * `idle`: the read shows the CLI waiting at its composer (idleComposer, docs/agent-connection.md#codex-turn-ends), so
+   * its turn ended, reported or not (Codex runs no `notify` after a turn that ended in an error or was interrupted). One
+   * read is no proof (someone may start a turn in the session right after it, and a running turn's status may not show):
+   * it takes reads of the idle composer one after the other (`idleRun`), the latest at least ACTIVITY_TURN_END_STALL_MS
+   * after the first and after the mail came, to confirm that turn's end for the mail waiting then (`screenTurnEnd`), so
+   * that the stall it makes is due at a read, never on an old one. Any other read only ends the run: a turn end known
+   * already, reported or confirmed, stays (a busy word on screen may be the conversation's own text).
    */
-  screenChecked(id: string, state: "prompt" | "clear" | "unknown", text: string | undefined, at: number, session: string): void {
+  screenChecked(id: string, state: "prompt" | "clear" | "unknown", text: string | undefined, at: number, session: string,
+    idle = false): void {
     const entry = this.observation(id, at);
     entry.checkedAt = Math.max(entry.checkedAt ?? at, at);
     if ((entry.lastProgressAt !== null && at <= entry.lastProgressAt) || (entry.screenReadAt !== null && at < entry.screenReadAt)) return;
     entry.screenReadAt = at;
+    idleRead(entry, idle, at);
     if (state === "prompt" && text) entry.screenPrompt = { text, at, session };
     else entry.screenPrompt = null;
     if (state === "clear" && entry.hookPrompt && entry.hookPrompt.at <= at) entry.hookPrompt = null;
@@ -237,7 +261,8 @@ export class AgentActivityService {
   /**
    * The agent's CLI finished a turn (docs/agent-connection.md#keeping-agents-listening): Codex's `notify`, or Claude
    * Code's Stop hook letting the turn end with no wait in flight. Not an action: until the agent waits or acts again,
-   * queued mail makes it stalled after ACTIVITY_TURN_END_STALL_MS instead of ACTIVITY_STALL_MS.
+   * queued mail makes it stalled after ACTIVITY_TURN_END_STALL_MS instead of ACTIVITY_STALL_MS. A turn its CLI did not
+   * report is known from the broker's reads of its composer instead (screenChecked).
    */
   turnEnded(id: string, at = Date.now()): void {
     this.observation(id, at).turnEndedAt = at;
@@ -246,9 +271,12 @@ export class AgentActivityService {
 
   /**
    * Whether the agent's last activity this server saw was a finished turn (nothing since, no wait and no action), and
-   * its mail has waited ACTIVITY_TURN_END_STALL_MS since that turn or since the mail came, whichever is later.
+   * its mail has waited ACTIVITY_TURN_END_STALL_MS since that turn or since the mail came, whichever is later: a turn
+   * its CLI reported, or one the broker's reads confirmed for this very mail (screenChecked), which they did at that
+   * minute or later.
    */
   private quietTurn(entry: Observation, at: number): boolean {
+    if (screenTurnEnded(entry)) return true;
     if (entry.turnEndedAt === null || entry.turnEndedAt < (entry.lastProgressAt ?? -Infinity)) return false;
     return at - Math.max(entry.lastProgressAt ?? -Infinity, entry.queueSince ?? -Infinity, entry.turnEndedAt) >= ACTIVITY_TURN_END_STALL_MS;
   }
@@ -399,10 +427,34 @@ function forgetPrompt(entry: Observation): boolean {
   return known;
 }
 
+/**
+ * A read that counted (screenChecked): one of the CLI waiting at its composer (`idle`) goes on the run of such reads, or
+ * starts one (the first since the agent's progress, or one long after the last); any other ends it. A run whose latest
+ * read is ACTIVITY_TURN_END_STALL_MS after its first, after the agent's progress and after its mail came confirms the
+ * turn's end for that mail.
+ */
+function idleRead(entry: Observation, idle: boolean, at: number): void {
+  if (!idle) { entry.idleRun = null; return; }
+  const progress = entry.lastProgressAt ?? -Infinity;
+  const run = entry.idleRun;
+  entry.idleRun = run && run.since > progress && at - run.at <= ACTIVITY_SCREEN_IDLE_GAP_MS ? { since: run.since, at } : { since: at, at };
+  if (entry.queued > 0 && entry.queueSince !== null && !screenTurnEnded(entry) &&
+    at - Math.max(progress, entry.queueSince, entry.idleRun.since) >= ACTIVITY_TURN_END_STALL_MS)
+    entry.screenTurnEnd = { since: entry.idleRun.since, queueSince: entry.queueSince };
+}
+
+/** Whether the broker's reads confirmed a finished turn since the agent's last progress, for the mail that waits now. */
+function screenTurnEnded(entry: Observation): boolean {
+  const end = entry.screenTurnEnd;
+  return end !== null && end.queueSince === entry.queueSince && end.since > (entry.lastProgressAt ?? -Infinity);
+}
+
 /** Another session, or none: the reads of the agent's pane so far were of another, and the next one is due at once. */
 function forgetChecks(entry: Observation): void {
   entry.checkedAt = null;
   entry.screenReadAt = null;
+  entry.idleRun = null;
+  entry.screenTurnEnd = null;
 }
 
 /** Presence as the projection reads it: marked online and heard from within PRESENCE_IDLE_MS. */

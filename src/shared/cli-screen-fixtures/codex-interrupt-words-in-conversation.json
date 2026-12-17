@@ -1,0 +1,16 @@
+{
+  "expect": {
+    "readiness": "busy",
+    "rule": "busy.interrupt"
+  },
+  "fixture": 1,
+  "note": "Codex at its idle composer after an answer that tells how to interrupt a command: read as a running turn, so Wake up types nothing; and a busy read never takes back a turn's end the CLI reported.",
+  "patterns": 3,
+  "screen": [
+    "• The dev server runs in the foreground. Press Esc to interrupt the command when you are done.",
+    "",
+    "› Ask Codex to do anything",
+    "",
+    "  100% context left · ? for shortcuts"
+  ]
+}
