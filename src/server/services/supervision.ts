@@ -214,7 +214,8 @@ export class SupervisionStatistics {
    * migration 72 (drop_task_pause_and_dependencies) ended without an event: it cancelled a hard pause whose stop was
    * asked and that no resume was relaunching, which ended the wait as Human's at the pause, and put any other back to
    * blocked, like a resume: the same wait goes on, to the next event that takes the task out (its task's state when
-   * there is none).
+   * there is none). A resume relaunching then settled after the upgrade, as a relaunch (`relaunchOutcome`): even one
+   * that failed had found the task blocked again.
    *
    * Only the events between a block and its end are read: each block's task events are found through
    * `idx_task_events_block`, and the walk from it by its task (`task_event_task`), a page at a time.
@@ -279,7 +280,10 @@ export class SupervisionStatistics {
           else if (event.type === "resume") {
             if (paused.mode === "soft") { paused = null; left = null; } else paused.resume = event.requestId;
           } else if (event.type === "launch" && paused.resume !== null && event.of === paused.resume) {
-            if (event.state === "launched") { paused = null; left = null; } else paused.resume = null;
+            // Its outcome came after migration 72 when the relaunch wrote it (`relaunchOutcome`, as `resumeOutcome` no
+            // longer could): the migration had found the resume starting and put the task back to blocked, failed or not.
+            if (event.state === "launched" || event.requestId === `${paused.resume}.relaunch.${event.state}`) { paused = null; left = null; }
+            else paused.resume = null;
           }
           // Anything else while paused (a hard stop retried, another launch's outcome) leaves it paused.
         }

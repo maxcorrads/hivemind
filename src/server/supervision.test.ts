@@ -417,6 +417,47 @@ test("the assigning brain's cancel ends a blocked task's wait as the brain's, no
   assert.deepEqual(blocked("beta"), { appeared: 1, waiting: 0, byYou: none, otherwise: timed(1, 2 * HOUR), untimed: 0 });
 });
 
+test("a hard pause whose resume was starting at the upgrade and failed since: blocked again, the brain ends the wait (#541)", async t => {
+  const now = Date.now();
+  /**
+   * A task-bound worker's task, blocked an hour ago, that Human hard-paused before #474: the stop closed the worker's
+   * session, and Human's resume was starting in Hivemind Server.app when the upgrade came, so migration 72 put the task
+   * back to blocked. The resume fails since, as a relaunch does: the task stays blocked, its wait goes on.
+   */
+  const held = async () => {
+    const f = await templateTask(t), task = f.task;
+    const blocked = () => f.scope(f.view(now), "alpha")["7d"].resolution.blocked;
+    f.at(f.event(f.worker, task, { type: "block", needed: "Which region?", reason: "decision" }).message.id, now - HOUR);
+    const snapshot = storedSnapshot(f.hive, "task_records", task.id) as unknown as TaskSnapshot, resume = randomUUID();
+    legacyEvent(f.hive, snapshot, { type: "pause", mode: "hard" }, now - 50 * MINUTE);
+    legacyEvent(f.hive, snapshot, { type: "hard_stop_requested" }, now - 49 * MINUTE);
+    legacyEvent(f.hive, snapshot, { type: "hard_stopped" }, now - 48 * MINUTE);
+    legacyEvent(f.hive, snapshot, { type: "resume" }, now - 40 * MINUTE, resume);
+    insertRow(f.hive, "launch_requests", { id: resume, project_id: f.alpha.id, brain_id: f.brainA.id, template_snapshot: "{}",
+      task_id: task.id, agent_id: f.worker.id, ticket_hash: "", state: "launching", requested_at: now - 40 * MINUTE, launch_kind: "resume" });
+    updateRows(f.hive, "task_records", { snapshot: JSON.stringify({ ...snapshot, state: "paused", pause: { requestId: randomUUID(),
+      previousState: "blocked", requestedAt: now - 50 * MINUTE, graceUntil: null, mode: "hard", stopRequestedAt: now - 49 * MINUTE,
+      closedAt: now - 48 * MINUTE, resumeRequestId: resume } }) }, { id: task.id });
+    rerunMigration(f.hive, "drop_task_pause_and_dependencies");
+    assert.equal(f.hive.tasks.get(f.human, task.id).state, "blocked");
+    f.hive.tasks.relaunchOutcome(task.id, resume, f.worker.id, "failed");
+    assert.equal(f.hive.tasks.get(f.human, task.id).state, "blocked");
+    assert.deepEqual(blocked(), { appeared: 1, waiting: 1, byYou: none, otherwise: none, untimed: 0 });
+    return { ...f, blocked };
+  };
+  // Its brain cancels it 15 minutes ago: the brain's, timed from the block, not Human's at the pause.
+  const cancelled = await held();
+  cancelled.at(cancelled.event(cancelled.brainA, cancelled.task, { type: "cancel", reason: "The worker stopped listening" }).message.id,
+    now - 15 * MINUTE);
+  assert.equal(cancelled.hive.tasks.get(cancelled.human, cancelled.task.id).state, "cancelled");
+  assert.deepEqual(cancelled.blocked(), { appeared: 1, waiting: 0, byYou: none, otherwise: timed(1, 45 * MINUTE), untimed: 0 });
+  // Or revises it 10 minutes ago: the brain's too.
+  const revised = await held();
+  revised.at(revised.event(revised.brainA, revised.task, { type: "revise", reason: "Start again", worker: revised.worker.name,
+    contract: contract("Ship the exporter to S3") }).message.id, now - 10 * MINUTE);
+  assert.deepEqual(revised.blocked(), { appeared: 1, waiting: 0, byYou: none, otherwise: timed(1, 50 * MINUTE), untimed: 0 });
+});
+
 test("tasks assigned in the window and the share reworked after a review", t => {
   const f = fixture(t), now = Date.now();
   const review = (task: TaskSnapshot, decision: "accepted" | "changes_requested") =>

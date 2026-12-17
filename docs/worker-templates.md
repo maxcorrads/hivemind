@@ -537,7 +537,8 @@ workers. See [Jobs and task control](task-orchestration.md) for grouping and can
 `release_worker` closes and archives an owned task-bound worker after its task ends or is revised away. While its task
 is open it is refused ("Finish, cancel or revise the task before releasing its worker"): a brain whose worker stopped
 listening cancels the task first, with `task_event` `{type:"cancel", reason}` (#541), then releases it. Its history
-remains, with an archived label, while it disappears from the roster. Its template slot remains occupied until the
+remains, with an archived label, while it disappears from the roster; `release_worker` takes that label too
+(`Forge (archived)`, as the response to the accepted review or the cancel that archived it shows the worker). Its template slot remains occupied until the
 launcher acknowledges session cleanup; a failed kill requires an explicit retry. Fixed workers are unaffected.
 
 Migration 35 adds the per-brain mode, archive timestamp and request retry fingerprint. Back up the entire state home

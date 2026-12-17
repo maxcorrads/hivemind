@@ -62,8 +62,9 @@ wait goes on under the same block, whether the relaunch starts or fails: it ends
 blocked. History from before task pause was removed may hold your pauses: a pause took the task out of Needs you, a
 resume that put it back to blocked continued the same wait (its time includes the pause), and a cancel ended it as yours.
 A pause still held when task pause was removed was ended by the upgrade: a hard pause that had stopped the worker's
-session cancelled the task, which ended the wait as yours, and any other put the task back to blocked, so the same wait
-goes on until something takes the task out. The brain that assigned the task can cancel it with the same event as yours
+session cancelled the task, which ended the wait as yours, unless your resume was starting then, and any other put the
+task back to blocked, so the same wait goes on until something takes the task out (also when that starting resume
+failed after the upgrade). The brain that assigned the task can cancel it with the same event as yours
 (#541): that cancel ends the wait as left otherwise, not as yours. A pause before it in the task's history had been
 ended by the upgrade, since brains can cancel only from a later version, so the wait runs from the block to the
 brain's cancel.
@@ -214,7 +215,8 @@ Human UI (Human only; agents get 403):
   cancel), blocks by reason and their waits (a block while blocked, one that began before the window, one still waiting,
   one ended by Human or by the worker), a blocked task whose worker is relaunched (started, or failed) waiting on under
   its block until the worker takes it up or Human cancels it, a pause and resume from before #474 in its history, a
-  blocked task its brain cancels (left otherwise, also after a pause the upgrade ended), tasks
+  blocked task its brain cancels or revises (left otherwise, also after a pause the upgrade ended, and after a hard
+  pause whose resume was starting at the upgrade and failed since), tasks
   and rework, status checks per
   project (join notices and answers apart; untargeted public chat, a mention in a public channel, a private channel with
   and without agents), not-listening episodes with their wake-ups, one closed as interrupted by a restart, and ones left

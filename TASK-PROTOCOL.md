@@ -151,13 +151,18 @@ regression evidence","evidenceSeqs":[]}` or `changes_requested`.
 
 The assigning brain stops a task whose work must not go on (no longer needed, or a worker
 that stopped listening and does not answer) with `{"type":"cancel","reason":"Forge stopped
-listening four hours ago"}` (#541). The reason enters the task thread with the event, which
-wakes the worker ("The assigning brain cancelled this task. Stop work immediately."), and
-the task is `cancelled` as by Human's cancel: a task-bound worker is archived in the same
-transaction and its session queued for closure, so `release_worker` then succeeds, and
-`request_worker` with `taskId` gives the task to a new worker. A finished task (accepted,
-cancelled or rejected) is not cancelled again (409). Only the brain that assigned the task
-cancels it this way; Human keeps its own cancel of every task
+listening four hours ago"}` (#541). The reason enters the task thread with the event ("The
+assigning brain cancelled this task. Stop work immediately."), and the task is `cancelled` as
+by Human's cancel. A fixed worker receives the event as mail, which wakes its wait, and stays
+an available identity. A task-bound worker is archived in the same transaction instead: it
+leaves the task channel, its credentials stop working, a wait it has pending ends as
+superseded rather than with the event, and its session is queued for closure. `release_worker`
+then succeeds, named as the response shows the worker (`Forge (archived)`) or by its name, and
+`request_worker` with `taskId` gives the task to a new worker. A finished task
+(`accepted_complete`, `cancelled`, or `rejected` from before #474) is not cancelled again
+(409); another brain, the worker or Human sending it as a task event is refused (403), and
+the same request ID with another reason is refused (409). Only the brain that assigned the
+task cancels it this way; Human keeps its own cancel of every task
 ([Jobs and task control](docs/task-orchestration.md)).
 
 The assigning brain replaces the worker or contract with `revise`:
