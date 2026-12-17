@@ -230,6 +230,8 @@ test("a request the brain does not decide in time escalates to Human, in Needs y
   assert.deepEqual(set.approver, { id: f.brain.agent.id, name: f.brain.agent.name,
     escalated: { at: created + BRAIN_APPROVAL_TIMEOUT_MS, reason: "timeout" } });
   assert.equal(set.status, "open");
+  // Human's card says why it came: the rule is Brain approves, not a rule that allows it (so Human may make it one).
+  assert.deepEqual(set.ruleState, { revision: 1, decision: "brain" });
   // Now Human's: listed, notified with the reason first, and the worker is told Human decides when it retries.
   assert.ok(f.openForHuman().includes(asked.id));
   const notice = f.notices().find(entry => entry.id === `question:${asked.id}`)!;
