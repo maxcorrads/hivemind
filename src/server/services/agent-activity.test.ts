@@ -396,6 +396,56 @@ test("#463: a turn that ends after the fallback already stalled the agent is tak
   assert.deepEqual([stall?.turnEnded, stall?.since], [true, ended], "the same stall, now a finished turn's");
 });
 
+test("#534: a read of the CLI at its composer is a finished turn its CLI did not report; a read of a turn that runs takes it back", () => {
+  const f = fixture();
+  f.activity.action(f.agent.id, START);
+  f.queue(1, START + 1_000);
+  // Codex ran no notify: its turn ended in an error. Three minutes on, the broker reads its CLI waiting at its composer.
+  const read = START + 180_000;
+  f.activity.screenChecked(f.agent.id, "clear", undefined, read, "session-1", "ended");
+  f.heartbeat(read + ACTIVITY_TURN_END_STALL_MS - 1);
+  assert.equal(f.activity.stall(f.agent, read + ACTIVITY_TURN_END_STALL_MS - 1), null, "a minute after the read");
+  f.heartbeat(read + ACTIVITY_TURN_END_STALL_MS);
+  assert.deepEqual(f.activity.stall(f.agent, read + ACTIVITY_TURN_END_STALL_MS),
+    { since: read + ACTIVITY_TURN_END_STALL_MS, queued: 1, quietSince: START + 1_000, turnEnded: true });
+  // Read again at its composer: still the same turn's end, from the first read.
+  f.activity.screenChecked(f.agent.id, "clear", undefined, read + 120_000, "session-1", "ended");
+  f.heartbeat(read + 120_001);
+  assert.equal(f.activity.stall(f.agent, read + 120_001)?.since, read + ACTIVITY_TURN_END_STALL_MS);
+  // A turn runs again (someone typed into its session) without the agent doing anything Hivemind saw: no finished turn
+  // any more, so only today's five minutes stall it.
+  f.activity.screenChecked(f.agent.id, "clear", undefined, read + 240_000, "session-1", "running");
+  f.heartbeat(read + 240_001);
+  assert.equal(f.activity.stall(f.agent, read + 240_001)?.turnEnded, false, "the fallback still holds it");
+
+  // A read from before the agent's last progress says nothing of its turn.
+  const g = fixture();
+  g.queue(1, START);
+  g.activity.action(g.agent.id, START + 2_000);
+  g.activity.screenChecked(g.agent.id, "clear", undefined, START + 1_000, "session-1", "ended");
+  g.heartbeat(START + 2_000 + ACTIVITY_TURN_END_STALL_MS);
+  assert.equal(g.activity.stall(g.agent, START + 2_000 + ACTIVITY_TURN_END_STALL_MS), null);
+  // Nor does a read that tells neither (the CLI exited, a screen it cannot read).
+  g.activity.screenChecked(g.agent.id, "clear", undefined, START + 3_000, "session-1", null);
+  g.heartbeat(START + 3_000 + ACTIVITY_TURN_END_STALL_MS);
+  assert.equal(g.activity.stall(g.agent, START + 3_000 + ACTIVITY_TURN_END_STALL_MS), null);
+
+  // A turn end the CLI reported dates it: a later read of the composer leaves it so; a read begun before the report, of
+  // the turn still running then, takes nothing back.
+  const h = fixture();
+  h.activity.action(h.agent.id, START);
+  h.queue(1, START + 500);
+  h.activity.turnEnded(h.agent.id, START + 1_000);
+  h.activity.screenChecked(h.agent.id, "clear", undefined, START + 999, "session-1", "running");
+  h.activity.screenChecked(h.agent.id, "clear", undefined, START + 30_000, "session-1", "ended");
+  h.heartbeat(START + 1_000 + ACTIVITY_TURN_END_STALL_MS);
+  assert.equal(h.activity.stall(h.agent, START + 1_000 + ACTIVITY_TURN_END_STALL_MS)?.turnEnded, true);
+  // And anything the agent does after the read takes it back, as after a reported one.
+  h.activity.action(h.agent.id, START + 1_000 + ACTIVITY_TURN_END_STALL_MS + 1);
+  h.heartbeat(START + 1_000 + 3 * ACTIVITY_TURN_END_STALL_MS);
+  assert.equal(h.activity.stall(h.agent, START + 1_000 + 3 * ACTIVITY_TURN_END_STALL_MS), null);
+});
+
 test("#463: a join that replaces the session starts its evidence afresh, and any join takes back a finished turn", () => {
   // The new session took over while the old one's wait was in flight: the old wait's end, early or late, is not its own.
   for (const late of [false, true]) {

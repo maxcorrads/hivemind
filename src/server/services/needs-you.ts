@@ -6,7 +6,7 @@ import {
   DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, doneOutcome, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT,
   NEEDS_YOU_AGENT_TASK_LIMIT, NEEDS_YOU_NOTICE_LIMIT, NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText,
   PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_LIMIT, PROMPT_CHECK_QUIET_MS, PROMPT_HOOK_CONFIRM_MS, promptCheckResultsSchema, promptWords,
-  sessionKey, type NeedsYouAgentTask, type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost,
+  screenTurn, sessionKey, type NeedsYouAgentTask, type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost,
   type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices, type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary,
   type NeedsYouView, type PromptCheck, type ReportedSession,
 } from "../../shared/needs-you.ts";
@@ -575,7 +575,9 @@ export class NeedsYouService {
    * What the broker read on the panes it was asked about (`PUT /api/launcher/prompts`). A read counts only for the
    * session `checkedSession` gives now (its host, name and creation time): one of another session, made since, another
    * agent's, or another than the one a listed prompt is bound to, says nothing about this agent. Each read is dated
-   * when it began, at the latest now. Refused whole when it does not validate.
+   * when it began, at the latest now. A read of the CLI waiting at its composer is also the end of the agent's turn
+   * (`screenTurn`), which its CLI may not have reported (docs/agent-connection.md#codex-turn-ends). Refused whole when it
+   * does not validate.
    */
   recordPromptChecks(raw: unknown, at = Date.now()): void {
     const { results } = validated(promptCheckResultsSchema, raw);
@@ -590,7 +592,7 @@ export class NeedsYouService {
         session.createdAt !== result.session.createdAt) continue;
       const text = result.state === "prompt" ? promptWords(result.text ?? "") : "";
       this.deps.activity.screenChecked(agent.id, result.state === "prompt" && !text ? "unknown" : result.state, text || undefined,
-        Math.min(result.at, at), sessionIdentity(session));
+        Math.min(result.at, at), sessionIdentity(session), screenTurn(result));
     }
     this.refresh(at);
   }

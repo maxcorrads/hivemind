@@ -236,7 +236,7 @@ An agent that ends its turn without calling `wait` stops reading its mail: Needs
 
 - **Claude Code** gets a Stop hook, which sends the agent back to `wait` when it ends its turn without one.
 - **Codex** reports each finished turn, so an agent that stopped listening is noticed in about a minute instead of
-  about 15.
+  about 15; after a turn that ended in an error, which Codex does not report, its screen tells, within about 5.
 
 Both hooks reach the agent's own Hivemind MCP process, which knows whether a `wait` is in flight: once it has joined
 in a Hivemind tmux session (`HIVEMIND_TMUX_SESSION`), it listens on a private Unix socket named by that session, in
@@ -317,8 +317,18 @@ already made stalled whose turn then ends is listed that way once that minute ha
 afterwards takes that back. A `join` that gives the agent another session key (a resume by name, a claim) starts its
 evidence afresh: the old session's finished turn, and its `wait` that the new session superseded, are not the new
 session's.
-Without the report (a Codex home whose `[mcp_servers.hivemind]` does not forward `HIVEMIND_TMUX_SESSION`, a server
-restart in between), today's detection stays: stalled five minutes after the mail or the agent's last request.
+
+**A turn Codex does not report.** Codex runs `notify` only after a turn that completes: a turn that ends in an error (a
+request refused as a policy risk, a usage limit, a lost connection, a model it cannot use) or that is interrupted (Esc)
+runs none, and Codex waits at its composer all the same. Hivemind Server.app's broker then finds it: it reads the pane
+of an agent that looks busy but has done nothing Hivemind saw for 3 minutes ([Waiting at its
+terminal](needs-you.md#waiting-at-its-terminal)), and a read of the CLI waiting at its composer is that turn's end, as
+a report is, from the time of the read; a later read of a running turn takes it back. Such an agent is listed within
+about 5 minutes of the turn's end (the read comes 3 minutes after its last request at the soonest, then every 2), not a
+minute. This works for any CLI the broker reads, and also covers a turn whose report was lost.
+Without either (a Codex home whose `[mcp_servers.hivemind]` does not forward `HIVEMIND_TMUX_SESSION`, in a session the
+broker does not list or cannot read), today's detection stays: stalled five minutes after the mail or the agent's last
+request.
 
 Codex's own hooks (`hooks.json`, its Stop event) are not used: Codex runs a hook only once you trusted it (its hash is
 kept in `config.toml`), and one passed on the command line is not trusted, so it would not run.
@@ -344,6 +354,17 @@ its input):
 - **Codex.** `-c 'notify=[…]'` ran the program after the turn with the `agent-turn-complete` JSON as its last argument
   and Codex's environment (`HIVEMIND_TMUX_SESSION` included); the override a launch passes reached `codex-notify` with
   that JSON as one argument. A Stop hook passed with `-c hooks.Stop=[…]` did not run: Codex runs only hooks you trusted.
+- **Codex, the turns it reports (#534).** Again with codex-cli 0.178.0, in its interactive UI in a private tmux session:
+  a launch's own command (its `-c` MCP overrides and `notify`) against a scratch hive joined, ended its turn, and the
+  server had the turn's end within a second; with `-c`, Codex runs embedded rather than on its shared background
+  server, so `notify` gets the session's environment. A turn that ended in an error (a model the account cannot use)
+  ran no `notify`, and the screen showed the idle composer (`? for shortcuts`), as the
+  `codex-composer-after-error` fixture holds; Codex's source (`run_turn` in `core/src/session/turn.rs`) sends the error
+  and ends the turn without its after-turn hooks, so an interrupted turn runs none either. Codex also runs `notify` for
+  the turn of its thread-title side thread after the first prompt (not for its approval reviewer, whose `notify` it
+  clears). In a night of Hivemind Codex workers, the agents the broker read at their composer while their mail waited
+  had each ended a turn in an error (a request refused as a policy risk), so no report came; most of the others that
+  did not listen were busy in a turn that had not ended, which the threshold is for.
 
 ## CLI fallback
 

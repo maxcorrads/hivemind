@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { ACTIVITY_STALL_MS } from "../shared/agent-activity.ts";
+import { ACTIVITY_STALL_MS, ACTIVITY_TURN_END_STALL_MS } from "../shared/agent-activity.ts";
 import { DEFAULT_STALLED_AFTER_MS, PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_LIMIT, PROMPT_CHECK_QUIET_MS, PROMPT_HOOK_CONFIRM_MS, promptWords,
   type NeedsYouPrompt, type NeedsYouSummary, type PromptCheckResult } from "../shared/needs-you.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
@@ -258,6 +258,48 @@ test("what the broker read lists the agent with the prompt's words; a read with 
   // A prompt with no words is none.
   f.record(f.result({ text: " \u0007 ", at: reported + 30 }));
   assert.deepEqual(f.prompts(), []);
+});
+
+test("#534: a read of the CLI waiting at its composer is its turn's end: an agent not listening is listed a minute later, not after the threshold", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  f.beat(start);
+  f.hive.activity.action(f.worker.agent.id, start);
+  f.sessions([{ name: "hm-alpha-forge", agent: f.worker.agent.name, createdAt: 5 }]);
+  const stalled = (at: number) => { f.beat(at); return f.items(at).filter(item => item.kind === "stalled").map(item => item.id); };
+  const mail = () => f.hive.messages.postMessage(f.human,
+    { channel: f.hive.channels.openDm(f.human, f.worker.agent.name).id, body: "Where are you with the migration?" });
+  // Mail comes while the agent works on its own; read while a turn runs, it is busy in it, so it waits for today's five
+  // minutes and the threshold as before.
+  f.beat(start + 60_000);
+  mail();
+  const busy = start + PROMPT_CHECK_QUIET_MS;
+  f.beat(busy);
+  f.record(f.result({ state: "clear", rule: "busy.interrupt", text: undefined, at: busy }));
+  assert.deepEqual(stalled(busy + ACTIVITY_TURN_END_STALL_MS), []);
+  // Then at its composer: the turn ended, and its CLI said nothing (Codex runs no notify after a turn that ended in an
+  // error). Listed a minute after that read, threshold or not, as not listening only.
+  const idle = busy + PROMPT_CHECK_EVERY_MS;
+  f.beat(idle);
+  f.record(f.result({ state: "clear", rule: "footer.context-left", text: undefined, at: idle }));
+  assert.deepEqual(stalled(idle + ACTIVITY_TURN_END_STALL_MS - 1), [], "a minute after the read");
+  const listed = idle + ACTIVITY_TURN_END_STALL_MS;
+  const id = `stalled:${f.worker.agent.id}:${listed}`;
+  assert.deepEqual(stalled(listed), [id]);
+  assert.ok(listed - start < ACTIVITY_STALL_MS + DEFAULT_STALLED_AFTER_MS, "long before the threshold would have listed it");
+  assert.deepEqual(f.prompts(listed), []);
+  assert.ok(f.hive.needsYou.notices(listed).active.includes(id), "and notified");
+  // It waits again: gone, and that turn with it.
+  const token = f.hive.activity.waitStarted(f.worker.agent.id, "inbox", listed + 1);
+  assert.deepEqual(stalled(listed + 2), []);
+  f.hive.activity.waitEnded(f.worker.agent.id, token, "mail", listed + 3);
+  // Claude Code's input box is an idle composer too.
+  const box = listed + 3 + PROMPT_CHECK_QUIET_MS;
+  f.beat(box - 60_000);
+  mail();
+  f.beat(box);
+  f.record(f.result({ state: "clear", rule: "composer.box", text: undefined, at: box }));
+  assert.deepEqual(stalled(box + ACTIVITY_TURN_END_STALL_MS), [`stalled:${f.worker.agent.id}:${box + ACTIVITY_TURN_END_STALL_MS}`]);
 });
 
 test("launcher channel: the checks and the results go over the signed channel only", async t => {

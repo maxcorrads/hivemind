@@ -206,6 +206,18 @@ export const promptCheckResultsSchema = z.object({
 export type PromptCheckResult = z.infer<typeof promptCheckResultsSchema>["results"][number];
 
 /**
+ * What a `clear` read says of the agent's turn, by the rule that decided it (docs/needs-you.md#screen-patterns): `ended`
+ * when the CLI waits at its composer (an idle composer's footer, `footer.*`, or Claude Code's input box, `composer.box`:
+ * the patterns' readiness `ready`), `running` when a turn runs (`busy.*`), null when the read tells neither (the CLI
+ * exited, `pane.shell`). Any other state says nothing of the turn either.
+ */
+export function screenTurn(result: Pick<PromptCheckResult, "state" | "rule">): "ended" | "running" | null {
+  if (result.state !== "clear") return null;
+  if (result.rule.startsWith("footer.") || result.rule === "composer.box") return "ended";
+  return result.rule.startsWith("busy.") ? "running" : null;
+}
+
+/**
  * A finished job (docs/needs-you.md#finished-jobs): done or cancelled, and its finish not seen yet.
  * It waits for nothing, so it is not counted; it is listed apart, under Finished, and notified once like every item.
  * Its id names the finish (`done:<job id>:<the job's revision when it finished>`): a job that is reopened and finishes

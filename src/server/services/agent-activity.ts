@@ -48,7 +48,10 @@ type Observation = {
   lastIdleWaitAt: number | null;
   lastWorkAt: number | null;
   lastProgressAt: number | null;
-  /** When its CLI last reported a finished turn (`/api/agent/turn-ended`); evidence only while nothing came after it. */
+  /**
+   * When its CLI last reported a finished turn (`/api/agent/turn-ended`), or the broker read its CLI waiting at its
+   * composer (screenChecked); evidence only while nothing came after it.
+   */
   turnEndedAt: number | null;
   /** The last time it listened: a wait admitted, or one that ended with its mail. Any other request is not listening. */
   lastListenAt: number | null;
@@ -184,12 +187,21 @@ export class AgentActivityService {
    * prompt: the CLI waits at its composer, runs a turn, or exited), which also ends a prompt the hook reported before
    * that read; `unknown` proves nothing either way, so only the screen's own prompt goes. A read from before the agent's
    * last progress, or older than one already taken, is out of date and kept only as the time of the check.
+   *
+   * `turn` is what the read says of the agent's turn (screenTurn, docs/agent-connection.md#codex-turn-ends). `ended`: the
+   * CLI waits at its composer, so its turn ended, reported or not (Codex runs no `notify` after a turn that ended in an
+   * error or was interrupted); a finished turn as `turnEnded` records one, from this read, unless one reported since the
+   * agent's last progress already dates it. `running`: a turn runs, begun after the finished turn that was known, which
+   * then is no evidence any more.
    */
-  screenChecked(id: string, state: "prompt" | "clear" | "unknown", text: string | undefined, at: number, session: string): void {
+  screenChecked(id: string, state: "prompt" | "clear" | "unknown", text: string | undefined, at: number, session: string,
+    turn: "ended" | "running" | null = null): void {
     const entry = this.observation(id, at);
     entry.checkedAt = Math.max(entry.checkedAt ?? at, at);
     if ((entry.lastProgressAt !== null && at <= entry.lastProgressAt) || (entry.screenReadAt !== null && at < entry.screenReadAt)) return;
     entry.screenReadAt = at;
+    if (turn === "ended" && !turnEndKnown(entry)) entry.turnEndedAt = at;
+    if (turn === "running" && entry.turnEndedAt !== null && entry.turnEndedAt < at) entry.turnEndedAt = null;
     if (state === "prompt" && text) entry.screenPrompt = { text, at, session };
     else entry.screenPrompt = null;
     if (state === "clear" && entry.hookPrompt && entry.hookPrompt.at <= at) entry.hookPrompt = null;
@@ -237,7 +249,8 @@ export class AgentActivityService {
   /**
    * The agent's CLI finished a turn (docs/agent-connection.md#keeping-agents-listening): Codex's `notify`, or Claude
    * Code's Stop hook letting the turn end with no wait in flight. Not an action: until the agent waits or acts again,
-   * queued mail makes it stalled after ACTIVITY_TURN_END_STALL_MS instead of ACTIVITY_STALL_MS.
+   * queued mail makes it stalled after ACTIVITY_TURN_END_STALL_MS instead of ACTIVITY_STALL_MS. A turn its CLI did not
+   * report is known from the broker's read of its composer instead (screenChecked).
    */
   turnEnded(id: string, at = Date.now()): void {
     this.observation(id, at).turnEndedAt = at;
@@ -249,7 +262,7 @@ export class AgentActivityService {
    * its mail has waited ACTIVITY_TURN_END_STALL_MS since that turn or since the mail came, whichever is later.
    */
   private quietTurn(entry: Observation, at: number): boolean {
-    if (entry.turnEndedAt === null || entry.turnEndedAt < (entry.lastProgressAt ?? -Infinity)) return false;
+    if (!turnEndKnown(entry)) return false;
     return at - Math.max(entry.lastProgressAt ?? -Infinity, entry.queueSince ?? -Infinity, entry.turnEndedAt) >= ACTIVITY_TURN_END_STALL_MS;
   }
 
@@ -397,6 +410,11 @@ function forgetPrompt(entry: Observation): boolean {
   entry.screenPrompt = null;
   entry.promptSince = null;
   return known;
+}
+
+/** Whether a finished turn is the agent's last activity: one known since its last progress (`turnEnded`, a screen read). */
+function turnEndKnown(entry: Observation): entry is Observation & { turnEndedAt: number } {
+  return entry.turnEndedAt !== null && entry.turnEndedAt >= (entry.lastProgressAt ?? -Infinity);
 }
 
 /** Another session, or none: the reads of the agent's pane so far were of another, and the next one is due at once. */

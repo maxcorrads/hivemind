@@ -4,6 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { screenFixtureSchema, screenPatternsSchema, type ScreenPatterns } from "./cli-screen-patterns.ts";
+import { screenTurn } from "./needs-you.ts";
 
 // The CLI screen patterns as one versioned data file (#465, docs/needs-you.md#screen-patterns), which the macOS build
 // embeds, and the fixtures the Swift tests read with it (macos/Tests/HivemindKitTests/CLIScreenPatternsTests.swift).
@@ -60,4 +61,21 @@ test("every fixture names a rule of the patterns that fits what it expects, and 
     seen.add(fixture.expect.readiness);
   }
   assert.deepEqual([...seen].sort(), ["busy", "prompt", "ready", "unknown"], "every readiness has a fixture");
+});
+
+test("#534: what a clear read says of the agent's turn follows the patterns: ready rules end it, busy rules run it", () => {
+  const data = patterns();
+  const readiness = new Map<string, string>([...data.words.map(rule => [rule.id, rule.kind === "footer" ? "ready" : rule.kind] as const),
+    ...data.structural.map(rule => [rule.id, rule.kind] as const)]);
+  for (const [rule, kind] of readiness) {
+    assert.equal(screenTurn({ state: "clear", rule }), kind === "ready" ? "ended" : kind === "busy" ? "running" : null, rule);
+    for (const state of ["prompt", "unknown"] as const) assert.equal(screenTurn({ state, rule }), null, `${state} ${rule}`);
+  }
+  // Every screen a fixture holds, as the broker reports it (a ready or busy screen is `clear`): Codex's composer after a
+  // turn that ended in an error, which ran no notify, is a turn's end.
+  for (const [name, { expect }] of fixtures()) {
+    const state = expect.readiness === "ready" || expect.readiness === "busy" ? "clear" : expect.readiness;
+    assert.equal(screenTurn({ state, rule: expect.rule }), { ready: "ended", busy: "running" }[expect.readiness as string] ?? null, name);
+  }
+  assert.equal(screenTurn({ state: "clear", rule: "pane.shell" }), null, "the CLI exited: no turn to speak of");
 });
