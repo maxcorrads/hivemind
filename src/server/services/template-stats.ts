@@ -18,10 +18,62 @@ type EventRow = { task_id: string; actor_id: string; worker_id: string | null; t
   reason: string | null; needed: string | null; launch_state: string | null; launch_kind: string | null; launch_agent: string | null;
   launch_snapshot: string | null; created_at: number | null };
 type Settings = Pick<TemplateLaunchSnapshot, 'revision' | 'software' | 'model' | 'effort'>;
+/** One task as the workers of one template had it, and the settings they ran on it: everything but the window. */
+type TaskRead = { task: TemplateTask; ran: Array<Settings | null> };
+/** Each template's tasks, by template id, then task id. */
+type TemplateTasks = Map<string, Map<string, TaskRead>>;
+/**
+ * One project's tasks as last read: for the templates it was read for, as of the database's data version then (which
+ * moves when another connection commits), with the tasks that changed since.
+ */
+type Kept = { templateIds: string; dataVersion: number; tasks: TemplateTasks; changed: Set<string> };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FINISHED = new Set(['accepted_complete', 'cancelled', 'rejected']);
 const blockReasonSchema = z.enum(BLOCK_REASONS);
+/** Past this many changed tasks, a project's kept tasks are dropped and read whole at its next request. */
+const MAX_CHANGED = 1_000;
+
+/**
+ * An assignment of a task to a worker of one of the templates, with the revision the worker recorded: the worker's
+ * claim launch, when a brain requested it, holds what Server.app started; a worker Human started from the template
+ * recorded it when it was reserved.
+ */
+const ASSIGNMENT_COLUMNS = `a.template_id, a.id AS agent_id, a.template_snapshot AS agent_snapshot,
+  c.template_snapshot AS claim_snapshot, e.task_id, m.created_at AS assigned_at, t.worker_id AS task_worker_id,
+  json_extract(t.snapshot,'$.state') AS task_state`;
+const ASSIGNMENT_JOINS = `LEFT JOIN messages m ON m.id=e.message_id
+  LEFT JOIN task_records t ON t.id=e.task_id
+  LEFT JOIN launch_requests c ON c.task_id=e.task_id AND c.agent_id=a.id AND c.launch_kind='claim'`;
+/**
+ * Every assignment to a worker of the templates (`?`: their ids), whatever its time: a task is in the window when the
+ * template's workers were first given it. `+a.id` drops the column's text affinity, which the indexed expression lacks:
+ * with it, SQLite would scan idx_task_events_assignee instead of searching it.
+ */
+const ALL_ASSIGNMENTS = `SELECT ${ASSIGNMENT_COLUMNS}
+  FROM agents a
+  CROSS JOIN task_events e ON json_extract(e.envelope,'$.workerId')=+a.id
+    AND json_extract(e.envelope,'$.action.type') IN ('assign','revise')
+  ${ASSIGNMENT_JOINS}
+  WHERE a.template_id IN (SELECT value FROM json_each(?))`;
+/** The same, of some tasks only (`?`: the templates' ids, then the tasks'): from each task's events, then the worker each names. */
+const TASK_ASSIGNMENTS = `SELECT ${ASSIGNMENT_COLUMNS}
+  FROM task_events e
+  CROSS JOIN agents a ON a.id=json_extract(e.envelope,'$.workerId') AND a.template_id IN (SELECT value FROM json_each(?))
+  ${ASSIGNMENT_JOINS}
+  WHERE e.task_id IN (SELECT value FROM json_each(?)) AND json_extract(e.envelope,'$.action.type') IN ('assign','revise')`;
+/** The events statistics read of some tasks (`?`: their ids), with the time of their message and what a launch ran. */
+const TASK_EVENTS = `SELECT e.task_id, e.actor_id,
+    json_extract(e.envelope,'$.workerId') AS worker_id, json_extract(e.envelope,'$.action.type') AS type,
+    json_extract(e.envelope,'$.action.decision') AS decision, json_extract(e.envelope,'$.action.reason') AS reason,
+    json_extract(e.envelope,'$.action.needed') AS needed, json_extract(e.envelope,'$.action.state') AS launch_state,
+    r.launch_kind, r.agent_id AS launch_agent, r.template_snapshot AS launch_snapshot, m.created_at
+  FROM task_events e LEFT JOIN messages m ON m.id=e.message_id
+  LEFT JOIN launch_requests r ON json_extract(e.envelope,'$.action.type')='launch'
+    AND r.id=json_extract(e.envelope,'$.action.requestId')
+  WHERE e.task_id IN (SELECT value FROM json_each(?))
+    AND (json_extract(e.envelope,'$.actorRole')='worker' OR json_extract(e.envelope,'$.action.type') IN ('review','launch'))
+  ORDER BY e.rowid`;
 
 /**
  * One task as the workers of one template had it (docs/worker-templates.md#statistics): from the first time one of them
@@ -79,12 +131,18 @@ export function summarizeTasks(tasks: readonly TemplateTask[]): TemplateStatsMet
 }
 
 /**
- * Statistics per worker template, for Human (docs/worker-templates.md#statistics). After the project's templates, two
- * indexed reads per request: every assignment of a task to a worker of one of them (`idx_agents_template`, then
- * `idx_task_events_assignee`), with the revision each worker recorded, then the events of those tasks (`task_event_task`)
- * with the time of their message and, for a launch outcome, what that launch ran. Nothing is stored.
+ * Statistics per worker template, for Human (docs/worker-templates.md#statistics). The first request for a project reads
+ * every assignment of a task to a worker of its templates (`idx_agents_template`, then `idx_task_events_assignee`), with
+ * the revision each worker recorded, then the events of those tasks (`task_event_task`) with the time of their message
+ * and, for a launch outcome, what that launch ran. What it read of each task is kept in memory, without the window,
+ * until the task changes: a later request reads again only the tasks that changed since (from their events,
+ * `task_event_task`), and none when nothing did. Nothing is written.
  */
 export class TemplateStatistics {
+  /** Each project's tasks as last read, by project id. */
+  private readonly kept = new Map<string, Kept>();
+  private following = false;
+
   constructor(private readonly deps: Deps) {}
   private get db() { return this.deps.storage.db; }
 
@@ -94,48 +152,92 @@ export class TemplateStatistics {
     if (!parsed.success) throw new HiveError(400, `Invalid statistics window: use ${TEMPLATE_STATS_WINDOWS.join(', ')}`);
     const window = parsed.data, days = TEMPLATE_STATS_WINDOW_DAYS[window];
     const since = days === null ? null : now - days * DAY_MS;
+    // Inside another transaction, what it changed is published only when it commits: read everything, keep nothing.
+    const keep = !this.deps.storage.active;
     return this.deps.storage.transaction(() => {
       const templates = this.deps.workerTemplates.list(projectId);
-      // Every assignment, whatever its time: a task is in the window when the template's workers were first given it.
-      // The worker's claim launch, when a brain requested it, holds what Server.app started; a worker Human started
-      // from the template recorded it when it was reserved. `+a.id` drops the column's text affinity, which the indexed
-      // expression lacks: with it, SQLite would scan idx_task_events_assignee instead of searching it.
-      const assignments = templates.length ? this.db.prepare(`SELECT a.template_id, a.id AS agent_id,
-          a.template_snapshot AS agent_snapshot, c.template_snapshot AS claim_snapshot, e.task_id, m.created_at AS assigned_at,
-          t.worker_id AS task_worker_id, json_extract(t.snapshot,'$.state') AS task_state
-        FROM agents a
-        CROSS JOIN task_events e ON json_extract(e.envelope,'$.workerId')=+a.id
-          AND json_extract(e.envelope,'$.action.type') IN ('assign','revise')
-        LEFT JOIN messages m ON m.id=e.message_id
-        LEFT JOIN task_records t ON t.id=e.task_id
-        LEFT JOIN launch_requests c ON c.task_id=e.task_id AND c.agent_id=a.id AND c.launch_kind='claim'
-        WHERE a.template_id IN (SELECT value FROM json_each(?))`)
-        .all(JSON.stringify(templates.map(template => template.id))) as AssignmentRow[] : [];
-      const taskIds = [...new Set(assignments.map(row => row.task_id))];
-      const events = taskIds.length ? this.db.prepare(`SELECT e.task_id, e.actor_id,
-          json_extract(e.envelope,'$.workerId') AS worker_id, json_extract(e.envelope,'$.action.type') AS type,
-          json_extract(e.envelope,'$.action.decision') AS decision, json_extract(e.envelope,'$.action.reason') AS reason,
-          json_extract(e.envelope,'$.action.needed') AS needed, json_extract(e.envelope,'$.action.state') AS launch_state,
-          r.launch_kind, r.agent_id AS launch_agent, r.template_snapshot AS launch_snapshot, m.created_at
-        FROM task_events e LEFT JOIN messages m ON m.id=e.message_id
-        LEFT JOIN launch_requests r ON json_extract(e.envelope,'$.action.type')='launch'
-          AND r.id=json_extract(e.envelope,'$.action.requestId')
-        WHERE e.task_id IN (SELECT value FROM json_each(?))
-          AND (json_extract(e.envelope,'$.actorRole')='worker' OR json_extract(e.envelope,'$.action.type') IN ('review','launch'))
-        ORDER BY e.rowid`).all(JSON.stringify(taskIds)) as EventRow[] : [];
-      const byTask = group(events, event => event.task_id), byTemplate = group(assignments, row => row.template_id);
+      const tasks = keep ? this.tasks(projectId, templates) : this.read(templates, null);
       return { projectId, window, since, computedAt: now, accountUsage: { available: false, reason: ACCOUNT_USAGE_UNAVAILABLE },
-        templates: templates.map(template => this.template(template, byTemplate.get(template.id) ?? [], byTask, since)) };
+        templates: templates.map(template => this.template(template, tasks.get(template.id), since)) };
     }, { immediate: false });
   }
 
-  private template(template: WorkerTemplate, assignments: AssignmentRow[], byTask: Map<string, EventRow[]>,
-    since: number | null): TemplateStats {
+  /**
+   * The project's tasks: those kept, after reading again the ones that changed since. They are read whole the first
+   * time, when the project's templates are no longer the same ones, and when another connection wrote to the database.
+   */
+  private tasks(projectId: string, templates: WorkerTemplate[]): TemplateTasks {
+    if (!templates.length) { this.kept.delete(projectId); return new Map(); }
+    this.follow();
+    const templateIds = JSON.stringify(templates.map(template => template.id));
+    const dataVersion = Number(Object.values(this.db.prepare('PRAGMA data_version').get() ?? {})[0]);
+    const kept = this.kept.get(projectId);
+    if (!kept || kept.templateIds !== templateIds || kept.dataVersion !== dataVersion) {
+      const tasks = this.read(templates, null);
+      this.kept.set(projectId, { templateIds, dataVersion, tasks, changed: new Set() });
+      return tasks;
+    }
+    if (kept.changed.size) {
+      const changed = [...kept.changed], read = this.read(templates, changed);
+      for (const template of templates) {
+        let tasks = kept.tasks.get(template.id);
+        if (!tasks) kept.tasks.set(template.id, tasks = new Map());
+        // A task read again keeps its place: only a new one is added at the end.
+        for (const taskId of changed) {
+          const task = read.get(template.id)?.get(taskId);
+          if (task) tasks.set(taskId, task); else tasks.delete(taskId);
+        }
+      }
+      kept.changed.clear();
+    }
+    return kept.tasks;
+  }
+
+  /**
+   * Every change to what statistics read is published once committed: a task's events and state as `task` (also when
+   * its worker is removed from the hive), a launch request's recorded template as `launch-requests` (at request and at
+   * dispatch), and a project's deletion, which takes its tasks without publishing them, as `project`. A task event or
+   * launch of another project marks the task in every project: reading it again finds no worker of that project's
+   * templates. A write on this connection that publishes none of these (a test's raw update) is not seen until its
+   * task changes again. Subscribed on first use, before anything is kept, so constructing the service has no side
+   * effects.
+   */
+  private follow(): void {
+    if (this.following) return;
+    this.following = true;
+    const changed = (taskId: string | null) => {
+      if (taskId === null) return;
+      for (const [projectId, kept] of this.kept) {
+        kept.changed.add(taskId);
+        if (kept.changed.size > MAX_CHANGED) this.kept.delete(projectId);
+      }
+    };
+    this.deps.bus.on('task', task => changed(task.id));
+    this.deps.bus.on('launch-requests', ({ request }) => changed(request.taskId));
+    this.deps.bus.on('project', change => { if ('deleted' in change) this.kept.clear(); });
+  }
+
+  /** The templates' tasks: all of them (`taskIds` null), or only those of `taskIds`. Two indexed reads. */
+  private read(templates: WorkerTemplate[], taskIds: string[] | null): TemplateTasks {
+    if (!templates.length || taskIds?.length === 0) return new Map();
+    const templateIds = JSON.stringify(templates.map(template => template.id));
+    const assignments = (taskIds === null ? this.db.prepare(ALL_ASSIGNMENTS).all(templateIds)
+      : this.db.prepare(TASK_ASSIGNMENTS).all(templateIds, JSON.stringify(taskIds))) as AssignmentRow[];
+    const assigned = [...new Set(assignments.map(row => row.task_id))];
+    const events = assigned.length ? this.db.prepare(TASK_EVENTS).all(JSON.stringify(assigned)) as EventRow[] : [];
+    const byTask = group(events, event => event.task_id), tasks: TemplateTasks = new Map();
+    for (const [templateId, rows] of group(assignments, row => row.template_id)) {
+      tasks.set(templateId, new Map([...group(rows, row => row.task_id)].map(([taskId, taskRows]) =>
+        [taskId, this.task(taskRows, byTask.get(taskId) ?? [])])));
+    }
+    return tasks;
+  }
+
+  private template(template: WorkerTemplate, tasks: Map<string, TaskRead> | undefined, since: number | null): TemplateStats {
     const current = { software: template.spec.software, model: template.spec.model, effort: template.spec.effort };
     const revisions = new Map<number | null, { settings: Omit<Settings, 'revision'>; tasks: TemplateTask[] }>();
     const all: TemplateTask[] = [], mixed: TemplateTask[] = [];
-    for (const rows of group(assignments, row => row.task_id).values()) {
-      const { task, ran } = this.task(rows, byTask.get(rows[0]!.task_id) ?? []);
+    for (const { task, ran } of tasks?.values() ?? []) {
       if (since !== null && task.assignedAt < since) continue;
       all.push(task);
       // A task whose workers ran more than one revision belongs to no single revision.
@@ -162,7 +264,7 @@ export class TemplateStatistics {
    * too); a worker that never ran on the task (its launch failed or it never posted an event) adds none. A task none of
    * them ran on belongs to what they were started with.
    */
-  private task(rows: AssignmentRow[], events: EventRow[]): { task: TemplateTask; ran: Array<Settings | null> } {
+  private task(rows: AssignmentRow[], events: EventRow[]): TaskRead {
     const first = rows[0]!;
     const workers = new Map(rows.map(row => [row.agent_id, recordedLaunch(row.claim_snapshot) ?? recordedLaunch(row.agent_snapshot)]));
     const own = events.filter(event => event.worker_id !== null && workers.has(event.worker_id));

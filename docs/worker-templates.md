@@ -207,8 +207,9 @@ The template list shows each template's figures and, with two or more templates,
 ([Editor](#editor)); the editor of a saved template has a **Statistics** section, so Human can choose templates by
 results. A **Statistics** select picks the window: the last 7, 30 (the default) or 90 days, or all
 time (in the editor it sits beside the section's own **Statistics** heading). Statistics that fail to load say so
-with a **Retry**; the list and the editor work without them. The server computes them on each request from the task history and the launch records; nothing is stored or
-sampled, and no model is asked. [Supervision statistics](supervision.md#tasks) count rework and blocks over all of a
+with a **Retry**; the list and the editor work without them. The server computes them from the task history and the
+launch records, and keeps what it read of each task in memory until that task changes ([below](#how-statistics-are-read));
+nothing is stored or sampled, and no model is asked. [Supervision statistics](supervision.md#tasks) count rework and blocks over all of a
 project's tasks, templated or not (blocks by when they were raised), and open these for the breakdown per template.
 
 A template's **task** is one task given to workers started from it: by a brain with `request_worker`, or handed with a
@@ -258,9 +259,20 @@ not a history, and an account's usage is shared by every agent that runs under i
 consumed cannot be told apart. The editor says so instead of showing a number ("Account usage is not shown per
 template.", with the reason).
 
+### How statistics are read
+
 The reads are indexed: the template's workers (`idx_agents_template`, migration 52), the `assign` and `revise` events that
 gave them tasks (`idx_task_events_assignee`, migration 52) with their claim launches, then the events of those tasks by
 task (`task_event_task`), with the time of each event's message and, for a launch outcome, what that launch ran.
+
+The server reads a project's tasks whole at the first request, then keeps in memory what it read of each one, without
+the window (#539). A later request, in any window, reads the project's templates and only the tasks that changed since,
+from their own events (`task_event_task`); when none did, it reads no task history at all. A task changes with each of
+its task events, when its worker is removed from the hive (which cancels it) and when Hivemind Server.app starts its
+launch (which records the template again). The project's tasks are read whole again when its templates are no longer
+the same ones, after a project is deleted, and after another connection wrote to the database (`hivemind gc`, for
+example: SQLite's `data_version` tells); a restarted server starts with nothing kept. A request made inside another
+transaction reads everything and keeps nothing, as that transaction's changes are not published until it commits.
 
 ## Permissions
 

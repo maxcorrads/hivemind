@@ -270,7 +270,7 @@ test("the UI snapshot estimates each agent's inbox once", async (t) => {
   assert.deepEqual(Object.keys(snapshot.queued).sort(), Object.keys(snapshot.inbox).sort());
 });
 
-test("template statistics read a template's workers, their tasks and the tasks' events through indexes, in a fixed number of statements", (t) => {
+test("template statistics read a template's workers, their tasks and the tasks' events through indexes, then only the tasks that changed", (t) => {
   const { hive, human } = setup(t);
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-stats-worktree-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -279,20 +279,45 @@ test("template statistics read a template's workers, their tasks and the tasks' 
   const template = hive.workerTemplates.create(human, project.id, { slug: "codex", spec: { label: "Codex", description: "Tasks",
     software: "codex", model: "", effort: "", extraFlags: "", seniority: "mid", focus: "",
     maxConcurrent: 8, enabled: true } });
-  for (const objective of ["One", "Two", "Three"]) hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(),
-    template: template.slug, contract: { objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } });
-  const observed = record(t, hive);
-  const view = hive.templateStats.forProject(human, project.id, "all");
-  const calls = [...observed.calls]; observed.restore();
-  assert.equal(view.templates[0]!.tasks, 3);
-  assert.ok(calls.every(call => call.method !== "run"), "statistics never write");
-  assert.equal(calls.length, 3, "the templates, the tasks given to their workers and the tasks' events");
-  const assignments = calls.find(call => /FROM agents a/.test(call.sql))!;
-  const events = calls.find(call => /FROM task_events e/.test(call.sql))!;
+  const tasks = ["One", "Two", "Three"].map(objective => hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(),
+    template: template.slug, contract: { objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } }).task);
+  const read = (window: string) => {
+    const observed = record(t, hive);
+    const view = hive.templateStats.forProject(human, project.id, window);
+    const calls = [...observed.calls]; observed.restore();
+    assert.ok(calls.every(call => call.method !== "run"), "statistics never write");
+    return { stats: view.templates[0]!, calls };
+  };
+
+  const first = read("all");
+  assert.equal(first.stats.tasks, 3);
+  assert.equal(first.calls.length, 4, "the templates, the data version, the tasks given to their workers and the tasks' events");
+  const assignments = first.calls.find(call => /FROM agents a/.test(call.sql))!;
+  const events = first.calls.find(call => /FROM task_events e LEFT JOIN messages m/.test(call.sql))!;
   assert.match(plan(hive, assignments), /SEARCH a USING INDEX idx_agents_template \(template_id=\?\)/);
   assert.match(plan(hive, assignments), /SEARCH e USING INDEX idx_task_events_assignee \(<expr>=\?\)/);
   assert.match(plan(hive, assignments), /SEARCH c USING INDEX idx_launch_task_worker \(task_id=\? AND agent_id=\?\)/);
   assert.doesNotMatch(plan(hive, assignments), /SCAN (?:a|e|m|t|c)\b/);
   assert.match(plan(hive, events), /SEARCH e USING INDEX task_event_task \(task_id=\?\)/);
   assert.doesNotMatch(plan(hive, events), /SCAN (?:e|m|r)\b/);
+
+  // Nothing changed: another window reads no task history.
+  const again = read("30d");
+  assert.deepEqual(again.calls.map(call => /FROM worker_templates|PRAGMA data_version/.exec(call.sql)?.[0]),
+    ["FROM worker_templates", "PRAGMA data_version"], "the templates and the data version only");
+  assert.equal(again.stats.tasks, 3);
+
+  // One task changed: only that task is read again, from its own events.
+  hive.tasks.control(human, tasks[0]!.id, { requestId: crypto.randomUUID(), expectedRevision: hive.tasks.get(human, tasks[0]!.id).revision,
+    action: { type: "cancel", reason: "Not needed" } });
+  const changed = read("all");
+  assert.deepEqual([changed.stats.tasks, changed.stats.open, changed.stats.closed], [3, 2, 1]);
+  assert.equal(changed.calls.length, 4, "the templates, the data version, the changed task's assignments and its events");
+  const taskAssignments = changed.calls.find(call => /FROM task_events e\s+CROSS JOIN agents a/.test(call.sql))!;
+  const taskEvents = changed.calls.find(call => /FROM task_events e LEFT JOIN messages m/.test(call.sql))!;
+  assert.deepEqual([taskAssignments.args[1], taskEvents.args[0]], [JSON.stringify([tasks[0]!.id]), JSON.stringify([tasks[0]!.id])]);
+  assert.match(plan(hive, taskAssignments), /SEARCH e USING INDEX task_event_task \(task_id=\?\)/);
+  assert.match(plan(hive, taskAssignments), /SEARCH a USING INDEX sqlite_autoindex_agents_1 \(id=\?\)/);
+  assert.match(plan(hive, taskAssignments), /SEARCH c USING INDEX idx_launch_task_worker \(task_id=\? AND agent_id=\?\)/);
+  assert.doesNotMatch(plan(hive, taskAssignments), /SCAN (?:a|e|m|t|c)\b/);
 });

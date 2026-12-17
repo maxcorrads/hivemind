@@ -3,12 +3,15 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
+import { HiveBus } from "./hive-events.ts";
+import { TemplateStatistics } from "./services/template-stats.ts";
 import { readValue, updateRows } from "./test-fixtures.ts";
 import { HiveError, type Agent } from "../shared/types.ts";
-import type { TemplateStats, TemplateStatsMetrics, TemplateStatsView } from "../shared/template-stats.ts";
+import { TEMPLATE_STATS_WINDOWS, type TemplateStats, type TemplateStatsMetrics, type TemplateStatsView } from "../shared/template-stats.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 
 // Statistics per worker template (#427): computed from task events, launch records and what each worker recorded of its
@@ -317,6 +320,72 @@ test("a launch records the revision it ran, and its dispatch the one Server.app 
   f.edit({ label: "Codex heavy", effort: "high" });
   const relaunched = await f.relaunch({ taskId: requested.task.id, worker }, "launched");
   assert.equal(snapshot(relaunched.requestId).revision, 3);
+});
+
+test("kept statistics follow every change: task events, a launch's dispatch, a relaunch, a worker's removal, another connection's write", async t => {
+  const f = fixture(t);
+  const now = Date.now();
+  // A new service has kept nothing: it reads every task, as the first request does.
+  const fresh = (window: string) => new TemplateStatistics({ storage: f.hive.storage, bus: new HiveBus(),
+    workerTemplates: f.hive.workerTemplates }).forProject(f.human, f.project.id, window, now);
+  const same = (after: string) => {
+    for (const window of TEMPLATE_STATS_WINDOWS) {
+      assert.deepEqual(f.hive.templateStats.forProject(f.human, f.project.id, window, now), fresh(window), `after ${after} (${window})`);
+    }
+  };
+  same("no task");
+  const done = f.run("Done");
+  same("a new task");
+  done.work({ type: "accept" });
+  done.work({ type: "block", needed: "Docker is not installed on this machine" });
+  done.work({ type: "result", result });
+  done.review("changes_requested");
+  same("a worker's events and a review");
+  done.work({ type: "result", result });
+  done.review("accepted");
+  same("an acceptance");
+
+  // Human edits the template while a launch waits: its dispatch records the new revision, with no task event.
+  const queued = f.hive.workerOrchestration.request(f.brain, { requestId: randomUUID(), template: "codex", contract: contract("Queued") });
+  same("a queued launch");
+  f.edit({ effort: "low" });
+  same("an edit of the template");
+  const launch = f.dispatch();
+  same("a dispatch");
+  assert.deepEqual(f.of(f.stats()).revisions.map(group => [group.revision, group.tasks, group.open]), [[2, 1, 1], [1, 1, 0]]);
+  f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
+  const worker = f.hive.identity.join({ role: "worker", claim: /hmc_[0-9a-f]{48}/.exec(launch.command)![0] }).agent;
+  const relaunched = f.handle(queued.task.id, worker);
+  relaunched.work({ type: "accept" });
+  same("a launch");
+  f.edit({ effort: "medium" });
+  await f.relaunch(relaunched, "launched");
+  same("a relaunch on another revision");
+  assert.equal(f.of(f.stats()).mixed?.open, 1);
+
+  // Removing the worker cancels its task, with no event of the task.
+  f.hive.lifecycle.removeAgent(f.human, worker.name);
+  same("the worker's removal");
+  assert.deepEqual([f.of(f.stats()).open, f.of(f.stats()).closed], [0, 1]);
+  f.hive.workerTemplates.create(f.human, f.project.id, { slug: "gemini", spec: spec({ label: "Gemini", software: "gemini" }) });
+  same("a new template");
+
+  // Inside a transaction, what it changed is not published yet: statistics read it all.
+  const open = f.run("Open");
+  same("another task");
+  f.hive.storage.transaction(() => {
+    open.work({ type: "accept" });
+    open.work({ type: "block", needed: "Which API version should I target?", reason: "decision" });
+    assert.equal(f.of(f.stats()).blocks.byReason.decision, 1, "the transaction's own block");
+  });
+  same("the transaction's commit");
+
+  // Another connection moves the task's assignment back 40 days: the database's data version tells.
+  const other = new DatabaseSync(path.join(f.dir, "hive.db"));
+  t.after(() => other.close());
+  updateRows(other, "messages", { created_at: now - 40 * DAY }, { id: open.taskId });
+  same("another connection's write");
+  assert.deepEqual([f.of(f.stats("30d")).tasks, f.of(f.stats("all")).tasks], [2, 3]);
 });
 
 test("statistics are Human-only, check the window and are served over HTTP", async t => {
