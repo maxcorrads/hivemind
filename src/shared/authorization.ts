@@ -264,8 +264,8 @@ export function isCatalogAction(action: AuthorizationRequestAction): action is A
 
 /**
  * The project's rule for a catalog action when a request for it arrived (docs/authorization-rules.md#why-a-request-came):
- * none, Ask first, or Allowed with the merge conditions, at that revision of the rules. Recorded with the request, so
- * the card says why it came even after the rules changed.
+ * none, Ask first, Brain approves, or Allowed with the merge conditions, at that revision of the rules. Recorded with
+ * the request, so the card says why it came even after the rules changed.
  */
 export type AuthorizationRuleState = {
   revision: number;
@@ -278,7 +278,7 @@ export type AuthorizationRuleState = {
 export function ruleStateFor(rules: AuthorizationSnapshot, action: AuthorizationAction): AuthorizationRuleState {
   const rule = rules.rules.find(entry => entry.action === action);
   if (!rule) return { revision: rules.revision, decision: "none" };
-  if (rule.decision === "ask") return { revision: rules.revision, decision: "ask" };
+  if (rule.decision !== "allow") return { revision: rules.revision, decision: rule.decision };
   return { revision: rules.revision, decision: "allow",
     ...(rule.requireCiGreen ? { requireCiGreen: true } : {}), ...(rule.requireBrainAccepted ? { requireBrainAccepted: true } : {}) };
 }
@@ -289,12 +289,13 @@ export function conditionWords(rule: { requireCiGreen?: boolean; requireBrainAcc
 }
 
 /**
- * Why a request came, on a muted line of its card: no rule for the action, a rule that says Ask first, or a rule that
- * allows it (with its conditions) while the agent asked anyway.
+ * Why a request came, on a muted line of its card: no rule for the action, a rule that says Ask first, a rule that
+ * leaves it to a brain (Brain approves), or a rule that allows it (with its conditions) while the agent asked anyway.
  */
 export function ruleStateLine(state: AuthorizationRuleState, action: AuthorizationAction, project: string | null, agent: string): string {
   if (state.decision === "none") return `No rule for ${AUTHORIZATION_ACTION_NOUNS[action].plural}${project ? ` in ${project}` : ""}`;
   if (state.decision === "ask") return "Rule: Ask first";
+  if (state.decision === "brain") return "Rule: Brain approves";
   const when = conditionWords(state);
   return `A rule allows this${when ? ` when ${when}` : ""}; ${agent} asked anyway`;
 }

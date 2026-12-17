@@ -401,6 +401,20 @@ test("why a request came: the rule for its action when it arrived, kept after th
   assert.equal(g.host.querySelector(".authorization-why")!.textContent, `No rule for merges in ${g.hive.projects.listProjects()[0]!.name}`);
 });
 
+test("a request under a Brain approves rule that Human decides says so, and offers Approve and always allow", async t => {
+  const f = await fixture(t, async hive => {
+    const project = hive.projects.listProjects()[0]!;
+    hive.authorization.update(hive.identity.getAgent("human"), project.id, { expectedRevision: 0, rules: [{ action: "push_branch", decision: "brain" }] });
+    return { authorization: { action: "push_branch", request: "Push the importer branch" } };
+  }, []);
+  assert.deepEqual(f.read().questionSet!.ruleState, { revision: 1, decision: "brain" }, "recorded as the rule it is, not as allowing it");
+  assert.equal(f.host.querySelector(".authorization-why")!.textContent, "Rule: Brain approves");
+  await f.press("Approve and always allow in acme");
+  assert.deepEqual(f.read().questionSet!.answers, [{ selected: ["Approve"] }]);
+  assert.deepEqual(f.hive.authorization.get(f.hive.projects.listProjects()[0]!.id).rules, [{ action: "push_branch", decision: "allow" }],
+    "the Brain approves rule became Allowed");
+});
+
 test("Approve and always allow approves, then saves the rule; Undo puts the rules back, and running agents can be asked to reread", async t => {
   const opened: Array<[string, RulePrefill | undefined]> = [];
   const f = await fixture(t, { authorization: { action: "merge_pull_request", request: "Merge pull request 12 into main" } }, opened);
