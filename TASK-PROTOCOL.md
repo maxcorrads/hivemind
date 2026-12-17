@@ -22,7 +22,7 @@ with it keep their threads, state and history.
 
 The root message UUID is the canonical task ID. Assignment, actor, role, worker IDs,
 revision and contract version are produced by the authenticated server, not parsed
-from prose. Only the assigning brain can revise/review; only the current worker can
+from prose. Only the assigning brain can revise/review/cancel; only the current worker can
 accept/block/submit a result. A worker that cannot take the work blocks with what it
 needs; the assigning brain revises or reassigns it.
 Evidence messages must be visible to their sender; assignment evidence must also
@@ -55,9 +55,9 @@ past reviews, and retries of committed events remain idempotent.
   means none reported, not a passing build. These remain claims, not verification.
 - `changes_requested` / `accepted_complete`: an explicit assigning-brain review of
   a submitted result. A worker cannot accept its own result as complete.
-- `cancelled`: Human cancelled the task, its worker's launch failed, or Human removed the
-  assigned worker from the hive; `cancellation` holds the reason. The assigning brain can
-  `revise` it to another worker. When the assigning brain
+- `cancelled`: Human or the assigning brain cancelled the task, its worker's launch failed,
+  or Human removed the assigned worker from the hive; `cancellation` holds the reason. The
+  assigning brain can `revise` it to another worker. When the assigning brain
   is removed instead, its tasks stay open: the worker can still checkpoint and submit, but
   no brain reviews the result.
 
@@ -148,6 +148,22 @@ empty input","artifacts":["src/parser.ts"],"checks":[{"name":"unit tests",
 with the current revision. The assigning brain reviews with
 `{"type":"review","decision":"accepted","summary":"Inspected the change and
 regression evidence","evidenceSeqs":[]}` or `changes_requested`.
+
+The assigning brain stops a task whose work must not go on (no longer needed, or a worker
+that stopped listening and does not answer) with `{"type":"cancel","reason":"Forge stopped
+listening four hours ago"}` (#541). The reason enters the task thread with the event ("The
+assigning brain cancelled this task. Stop work immediately."), and the task is `cancelled` as
+by Human's cancel. A fixed worker receives the event as mail, which wakes its wait, and stays
+an available identity. A task-bound worker is archived in the same transaction instead: it
+leaves the task channel, its credentials stop working, a wait it has pending ends as
+superseded rather than with the event, and its session is queued for closure. `release_worker`
+then succeeds, named as the response shows the worker (`Forge (archived)`) or by its name, and
+`request_worker` with `taskId` gives the task to a new worker. A finished task
+(`accepted_complete`, `cancelled`, or `rejected` from before #474) is not cancelled again
+(409); another brain, the worker or Human sending it as a task event is refused (403), and
+the same request ID with another reason is refused (409). Only the brain that assigned the
+task cancels it this way; Human keeps its own cancel of every task
+([Jobs and task control](docs/task-orchestration.md)).
 
 The assigning brain replaces the worker or contract with `revise`:
 

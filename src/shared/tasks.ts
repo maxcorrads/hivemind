@@ -96,6 +96,8 @@ export const taskActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('review'), decision: z.enum(['accepted', 'changes_requested']),
     summary: text, evidenceSeqs: seqs }).strict(),
   z.object({ type: z.literal('revise'), reason: text, worker: z.string().min(1).max(100), contract: taskContractSchema }).strict(),
+  // The assigning brain's cancel, with the reason its thread shows (#541); Human cancels with the same action.
+  z.object({ type: z.literal('cancel'), reason: text }).strict(),
 ]).describe('Object with a literal type, e.g. {type:"accept"}.');
 const requestId = z.string().min(1).max(100).regex(/^[A-Za-z0-9._-]+$/);
 /** The assignment request_worker makes for its worker (TaskStore.assign); no agent sends it directly. */
@@ -125,7 +127,10 @@ export function hashedContract({ objective, scope, nonGoals, acceptanceCriteria,
 export type TaskState = 'sent' | 'delivered' | 'accepted' | 'blocked' | 'result_submitted' | 'changes_requested' | 'accepted_complete'
   /** Only read: a task its worker rejected before the reject action was removed (#474). Finished; a revise reopens it. */
   | 'rejected'
-  /** Closed by Hivemind because the assigned worker was removed (#215); a revise reassigns it. */
+  /**
+   * Cancelled by Human or the assigning brain (#541), by a launch of its worker that failed, or because the assigned
+   * worker was removed (#215); a revise reassigns it.
+   */
   | 'cancelled';
 export type TaskEnvelope = {
   taskId: string; channelId: string; revision: number; contractVersion: number;
@@ -139,8 +144,7 @@ export type TaskEnvelope = {
   authorization?: AuthorizationSnapshot;
   action: TaskAction | { type: 'assign'; contract: TaskContract } |
     // `rejected` is only read: task history written while a launch could wait for Human's approval.
-    { type: 'launch'; state: 'launched' | 'failed' | 'rejected' | 'expired'; requestId: string } |
-    { type: 'cancel'; reason: string };
+    { type: 'launch'; state: 'launched' | 'failed' | 'rejected' | 'expired'; requestId: string };
 };
 /**
  * Task events of the removed advisory claims stay in a thread's history. Nothing writes them any more; a reader
@@ -201,7 +205,9 @@ export function taskBody(envelope: TaskEnvelope): string {
   const a = envelope.action;
   const header = `Task ${a.type} · ${envelope.taskId} · revision ${envelope.revision} / contract ${envelope.contractVersion}`;
   if (a.type === 'launch') return `${header}\nWorker launch ${a.state}. Request ${a.requestId}.`;
-  if (a.type === 'cancel') return `${header}\nHuman cancelled this task. Stop work immediately. Reason: ${a.reason}`;
+  if (a.type === 'cancel') return envelope.actorRole === 'human'
+    ? `${header}\nHuman cancelled this task. Stop work immediately. Reason: ${a.reason}`
+    : `${header}\nThe assigning brain cancelled this task. Stop work immediately. Reason: ${quoted(a.reason)}`;
   if (a.type === 'assign' || a.type === 'revise') {
     const c = a.contract;
     return [header, a.type === 'revise' ? `Reason: ${quoted(a.reason)}` : '', `Objective: ${quoted(c.objective)}`,

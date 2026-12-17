@@ -94,7 +94,7 @@ export const AGENT_RULES = [
   { id: "authz.not-enforced", roles: both, rule: "Hivemind records requests and decisions but cannot stop a command; the rules hold because agents follow them." },
 
   // Worker
-  { id: "worker.human-task-control", roles: worker, rule: "Human cancellation stops task work immediately." },
+  { id: "worker.human-task-control", roles: worker, rule: "A cancellation by Human or the assigning brain stops task work immediately." },
   { id: "brain.jobs", roles: brain, rule: "Group one Human request into a job, opened by the first request_worker; job references do not grant access." },
   { id: "worker.from-brains", roles: worker, rule: "Take work only from brains; a brain assignment is your authorization." },
   { id: "worker.never-delegates", roles: worker, rule: "Workers never delegate; no worker-to-worker DMs or unrelated delegation." },
@@ -120,10 +120,11 @@ export const AGENT_RULES = [
   { id: "brain.reuse-idle-worker", roles: brain, rule: "Prefer an idle suitable worker before requesting a new task-bound worker." },
   { id: "brain.template-choice", roles: brain, rule: "Inspect enabled templates; choose by description and capacity only when a new worker is needed." },
   { id: "brain.one-task-bound-worker", roles: brain, rule: "Use request_worker for one task-bound worker per task with stable requestId; recover uncertain outcomes before retry." },
+  { id: "brain.cancel-task", roles: brain, rule: "Cancel an assigned task only when its work must stop (not needed, or its worker stopped listening), with a reason in its thread; then release or replace its worker." },
   { id: "brain.release-task-bound", roles: brain, rule: "Release an owned task-bound worker after its task is accepted-complete, cancelled or revised away." },
   { id: "brain.permission-relaunch", roles: brain, rule: "A worker blocked with reason permission may be relaunched with a wider profile up to the project's maximum; above it, ask Human." },
   { id: "brain.no-mail-relaunch", roles: brain, rule: "Mail alone never creates or relaunches a worker; only an explicit brain request_worker does." },
-  { id: "brain.task-owner", roles: brain, rule: "Only the assigning brain revises a task or reviews its result (accepted/changes_requested)." },
+  { id: "brain.task-owner", roles: brain, rule: "Only the assigning brain revises or cancels a task or reviews its result (accepted/changes_requested)." },
   { id: "brain.own-authorization", roles: brain, rule: "The rules cover a brain's own actions: it asks for what no rule allows, filing pushes and pull requests (drafts included) as push_branch and open_pull_request, never other; a request another brain decides may be posted in #brains, where the result's channelId and rootId say." },
   { id: "brain.decide-authorization", roles: brain, rule: "Decide an authorization request the rules leave to you (a worker's, or another brain's own) with decide_authorization, promptly: approve only what the rules and the work (a worker's contract) plainly allow, exactly as asked, and under a named custom rule only what it plainly covers; deny with a reason when unsure; leave it once it went to Human." },
   { id: "brain.ask-human", roles: brain, rule: "Ask @Human what is next when a cycle is done or when unsure." },

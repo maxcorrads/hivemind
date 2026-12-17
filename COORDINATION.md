@@ -7,10 +7,10 @@ owns one assignment, the worker's response, a result and the assigning brain's
 review. Ordinary messages and ordinary channels remain usable without the protocol.
 
 Human remains the administrator and cross-project bridge. Brains assign and
-review work; workers accept, report blockers and submit results. A task
-never grants channel access: invitations and project authorization are checked
-independently. Human can read task state, cancel a task and archive a channel,
-but does not impersonate the assigning brain's review.
+review work, and can cancel a task they assigned; workers accept, report blockers
+and submit results. A task never grants channel access: invitations and project
+authorization are checked independently. Human can read task state, cancel any
+task and archive a channel, but does not impersonate the assigning brain's review.
 
 The shared primitive is a synchronous SQLite transaction, not a generic business
 workflow engine. Task transitions and delivery receipts keep their own
