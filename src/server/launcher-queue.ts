@@ -80,7 +80,9 @@ export type LauncherQueueDeps = Core & { readonly home: string;
     launchOutcome(taskId: string, requestId: string, workerId: string, state: "launched" | "failed" | "expired"): void;
     relaunchOutcome(taskId: string, requestId: string, workerId: string, state: "launched" | "failed" | "expired"): void;
     isOpenFor(taskId: string, workerId: string): boolean;
-    currentBlock(taskId: string): { messageId: string } | null } };
+    currentBlock(taskId: string): { messageId: string } | null };
+  /** Worker template statistics keep what they read of each task, the template its launches recorded included. */
+  readonly templateStats?: { taskChanged(taskId: string, projectId?: string): void } };
 
 /** Matches HivemindKit SessionName(project:agent:) for the generated worker names. */
 function sessionComponent(value: string, limit: number, fallback: string): string {
@@ -275,6 +277,11 @@ export class LauncherQueue {
     return host === null || this.deps.hosts.get(host)?.online === true;
   }
 
+  /** A launch for the task recorded the template it runs (at request and at dispatch), which statistics read. */
+  private recorded(taskId: string | null, projectId: string): void {
+    if (taskId) this.deps.templateStats?.taskChanged(taskId, projectId);
+  }
+
   private changed(id: string): void {
     this.deps.storage.afterCommit(() => {
       this.deps.bus.emit("launch-requests", { request: this.get(id) });
@@ -356,6 +363,7 @@ export class LauncherQueue {
         input.requestId, input.template.projectId, input.brain.id, input.template.id,
         templateLaunchSnapshot(input.template), input.taskId ?? null,
         input.jobId ?? null, input.agent.id, hash, input.reason ?? null, at, input.template.spec.hostId ?? null);
+      this.recorded(input.taskId ?? null, input.template.projectId);
       // The ticket is escrowed with a private per-home key, then scrubbed when the command settles.
       this.db.prepare("INSERT INTO launcher_commands (id, request_id, kind, state, payload, created_at, updated_at) VALUES (?, ?, 'launch', 'queued', ?, ?, ?)")
         .run(randomUUID(), input.requestId, this.cipher.seal({ ticket: input.ticket }), at, at);
@@ -417,6 +425,7 @@ export class LauncherQueue {
         input.requestId, template.projectId, input.brain.id, template.id,
         templateLaunchSnapshot(template), input.taskId, latest.job_id, input.agent.id,
         "Relaunch with a wider permission profile", at, latest.host_id, input.permissionProfile, input.blockEventId);
+      this.recorded(input.taskId, template.projectId);
       this.db.prepare("INSERT INTO launcher_commands (id,request_id,kind,state,payload,created_at,updated_at) VALUES (?,?,'launch','queued',?,?,?)")
         .run(randomUUID(), input.requestId, this.cipher.seal({ resume: true, ...(conversation ? { conversation } : {}) }), at, at);
       this.changed(input.requestId);
@@ -673,6 +682,7 @@ export class LauncherQueue {
     // A creation time from an earlier launch never names this one's session: its result reports its own.
     this.db.prepare(`UPDATE launch_requests SET state = 'launching', session = ?, template_snapshot = ?, launched_profile = ?,
       session_created_at = NULL WHERE id = ?`).run(session, templateLaunchSnapshot(template), profile, row.id);
+    this.recorded(row.task_id, row.project_id);
     this.changed(row.id);
     return { id: command.id, kind: "launch", requestId: row.id, templateId: template.id,
       project: project.slug, agent: agent.name, title: template.spec.label,
