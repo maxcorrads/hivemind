@@ -506,7 +506,7 @@ test("model and effort become software-aware flags", () => {
     cdWorktree: false,
   });
   assert.ok(claude.startsWith(`${CLAUDE_PREPARE}HIVEMIND_ROLE='brain' claude-tw ${CLAUDE_SETTINGS} --model claude-opus-4-6 --effort max `), claude);
-  for (const model of ["claude-sonnet-5-5", "claude-opus-5-5"]) {
+  for (const model of ["claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-opus-5-5"]) {
     const worker = buildLaunchBlock({
       ...base,
       role: "worker",
