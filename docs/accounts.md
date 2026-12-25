@@ -59,7 +59,7 @@ Taken while splitting #319 into phases (2026-10-12). Where #319 says otherwise, 
 | `createdAt`, `updatedAt` | Unix ms |
 
 A driver has at most 8 accounts and one policy: `sequential` (use the first account until a quota window is used
-up, then the next) or `balanced` (spread launches; prefer the most quota left in the window that resets first).
+up, then the next) or `balanced` (spread launches; prefer the most quota left in the tightest window).
 
 A path is `""` or written exactly as it will be exported: it starts with `/` or `~/`, has at most 1024 bytes, no
 control characters, no trailing `/`, no `//` and no `.` or `..` segment. `accountPathProblem` gives the reason a
@@ -321,9 +321,11 @@ matters waits for the catalog ([Resuming a conversation](#resuming-a-conversatio
 
 - **Sequential** takes the first account. It stays on it until it is used up, then takes the next one, and returns to
   the first after its reset.
-- **Balanced** scores each account with a usable snapshot as `100 − usedPercent` of the window that resets first. When
-  no window has a future reset, it scores the most used window instead. The highest score wins, and ties go to the
-  earlier account. An account without a snapshot is never picked while another eligible account has one.
+- **Balanced** scores each account with a usable snapshot as `100 − usedPercent` of its tightest (most used) window, so
+  accounts with different windows compare fairly: a session that has just reset does not hide a week that is nearly
+  used up. A window whose reset has passed does not count; with none left, the score is 100. The highest score wins,
+  and ties go to the earlier account. An account without a snapshot is never picked while another eligible account has
+  one.
 - **Round-robin** is balanced's fallback when no eligible account has a snapshot: the account picked longest ago wins,
   an account never picked comes first, and ties go by order. Its picks always read "usage unknown".
 
@@ -752,7 +754,7 @@ runners), so none needs a login.
 | Two Claude accounts share `projects/` and keep different `.credentials.json` files. A second launch against a live transcript is refused. | Sharing `projects/` was dropped by #475 with shadow accounts; a folder a former shadow left linked is still checked. `BrokerAccountTests`: `aClaudeAccountLaunchesUnderItsConfigDirAndNothingIsLinked`; `ClaudeLiveSessionsBrokerTests`: `resumingASessionLiveUnderItsAccountFailsOnlyItsItem`, `continuingInTheFolderOfALiveSessionFailsAndANewSessionThereStarts`, `aSessionLiveUnderAFolderSharingTheTranscriptsIsHeldEitherWay`; `RemoteHostLaunchTests`: `aSessionLiveOnTheHostUnderAFolderSharingTheTranscriptsIsHeld` |
 | A second Claude account does not start while another Claude process is running (`~/.claude.json` swap). | Dropped ([Decisions](#decisions)): each account keeps its own `.claude.json`, so parallel accounts are allowed. `ClaudeLiveSessionsBrokerTests`: `aSecondAccountStartsANewSessionWhileAnotherAccountsSessionIsLive` |
 | Sequential uses account 1 until its window is exhausted, then account 2, and returns to account 1 after the reset. | `src/shared/account-selection.test.ts`: "sequential uses the first account…", "a past reset is not exhausted"; `src/server/accounts-http.test.ts`: "the policy and the exhausted set agree on stored snapshots…" |
-| Balanced picks the account with more remaining percent; equal remaining follows the configured order. | `src/shared/account-selection.test.ts`: "balanced picks the account with the most quota left…", "balanced ties go by order…", "with no snapshots, balanced round-robins…" |
+| Balanced picks the account with more remaining percent; equal remaining follows the configured order. | `src/shared/account-selection.test.ts`: "balanced picks the account with the most quota left…", "balanced scores the tightest window…", "a window past its reset…", "balanced ties go by order…", "with no snapshots, balanced round-robins…" |
 | A pinned template ignores the policy. | `src/shared/account-selection.test.ts`: "a pin ignores the policy", "a pin on an exhausted account wins…"; `src/server/launcher-channel.test.ts`: "a Codex template launch runs under the policy's account or its pin…"; `web/template-launch.test.tsx`: "in the apps, Start under the template's pinned account…" |
 | Resuming a tmux session does not change `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. | `BrokerAccountTests`: `aReusedSessionKeepsItsAccountAndWritesAndRunsNothing`; `web/launch-sheet-accounts.test.tsx`: "an agent whose session still runs keeps its account…" |
 | The dashboard shows used percent, reset time and countdown, and labels a stale snapshot with its age. | `web/account-usage.test.tsx` (fixed clock): all four tests; `src/server/accounts-http.test.ts` for the stored snapshot both read |

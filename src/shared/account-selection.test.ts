@@ -40,23 +40,38 @@ test("sequential uses the first account until it is used up, then the next, and 
   assert.equal(chosen(select(accounts, "sequential", [first], { now: NOW + HOUR })).id, "acc-1", "the reset has come");
 });
 
-test("balanced picks the account with the most quota left in the window that resets first", () => {
+test("balanced picks the account with the most quota left", () => {
   const accounts = [account(0), account(1)];
   const usage = [usageOf("acc-1", [[60, NOW + HOUR]]), usageOf("acc-2", [[20, NOW + HOUR]])];
   assert.deepEqual(chosen(select(accounts, "balanced", usage)), { id: "acc-2", reason: "balanced", stale: false, warning: null });
 });
 
-test("balanced scores the window that resets first, not the fullest one", () => {
+test("balanced scores the tightest window, whichever resets first", () => {
   const accounts = [account(0), account(1)];
-  // acc-1: 10% used in a far window, 90% used in the window that resets first: score 10.
-  const soonFull = usageOf("acc-1", [[10, NOW + 5 * HOUR], [90, NOW + HOUR]]);
-  // acc-2: 50% used in its only window: score 50.
-  const halfUsed = usageOf("acc-2", [[50, NOW + 2 * HOUR]]);
-  assert.equal(chosen(select(accounts, "balanced", [soonFull, halfUsed])).id, "acc-2");
-  // With no future reset, the score is 100 minus the fullest window: acc-1 scores 10, acc-2 scores 50.
-  const noFutureFull = usageOf("acc-1", [[10, null], [90, NOW - 1]]);
-  const noFutureHalf = usageOf("acc-2", [[50, NOW - 1]]);
-  assert.equal(chosen(select(accounts, "balanced", [noFutureFull, noFutureHalf])).id, "acc-2");
+  // acc-1: a session that has just reset and a week at 95%: score 5. acc-2: only a week, at 60%: score 40.
+  const weekNearlyUsed = usageOf("acc-1", [[0, NOW + 5 * HOUR], [95, NOW + 48 * HOUR]]);
+  const weekOnly = usageOf("acc-2", [[60, NOW + 72 * HOUR]]);
+  assert.equal(chosen(select(accounts, "balanced", [weekNearlyUsed, weekOnly])).id, "acc-2");
+  // The session is the tightest: acc-1 scores 10, whatever its week has left.
+  const sessionNearlyUsed = usageOf("acc-1", [[90, NOW + HOUR], [10, NOW + 48 * HOUR]]);
+  assert.equal(chosen(select(accounts, "balanced", [sessionNearlyUsed, weekOnly])).id, "acc-2");
+  // Both have room: acc-1 scores 70, although acc-2's week is the only window of acc-2.
+  const roomy = usageOf("acc-1", [[30, NOW + HOUR], [20, NOW + 48 * HOUR]]);
+  assert.equal(chosen(select(accounts, "balanced", [weekOnly, roomy])).id, "acc-1");
+  // A window with no reset time still counts.
+  const unknownReset = usageOf("acc-1", [[90, null], [10, NOW + HOUR]]);
+  assert.equal(chosen(select(accounts, "balanced", [unknownReset, weekOnly])).id, "acc-2");
+});
+
+test("a window past its reset does not count in the balanced score", () => {
+  const accounts = [account(0), account(1)];
+  const other = usageOf("acc-1", [[30, NOW + HOUR]]);
+  // The session's reset has passed, so acc-2 is scored by its week: 80.
+  const sessionReset = usageOf("acc-2", [[99, NOW - 1], [20, NOW + 48 * HOUR]]);
+  assert.equal(chosen(select(accounts, "balanced", [other, sessionReset])).id, "acc-2");
+  // Every window has reset, and a reset at now has come: the account is as good as unused.
+  const allReset = usageOf("acc-2", [[99, NOW - 1], [95, NOW]]);
+  assert.equal(chosen(select(accounts, "balanced", [other, allReset])).id, "acc-2");
 });
 
 test("balanced ties go by order, whatever the order of the list", () => {

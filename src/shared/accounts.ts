@@ -10,7 +10,7 @@ import { commandWordProblem, effectiveSoftware, shSingleQuote, softwareFamily } 
 export const ACCOUNT_DRIVERS = ["codex", "claude"] as const;
 export type AccountDriver = (typeof ACCOUNT_DRIVERS)[number];
 
-/** Sequential: the first account until a window is used up. Balanced: the most quota left in the window that resets first. */
+/** Sequential: the first account until a window is used up. Balanced: the most quota left in its tightest window. */
 export const ACCOUNT_POLICIES = ["sequential", "balanced"] as const;
 export type AccountPolicy = (typeof ACCOUNT_POLICIES)[number];
 export type AccountPolicies = Record<AccountDriver, AccountPolicy>;
