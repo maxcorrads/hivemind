@@ -13,7 +13,7 @@ const DRIVER_NAMES: Record<AccountDriver, string> = { codex: "Codex", claude: "C
 const POLICY_NAMES: Record<AccountPolicy, string> = { sequential: "Sequential", balanced: "Balanced" };
 const POLICY_LINES: Record<AccountPolicy, string> = {
   sequential: "Use the first account until a quota window is used up, then the next.",
-  balanced: "Spread launches; prefer the account with the most quota left in the window that resets first.",
+  balanced: "Spread launches; prefer the account with the most quota left in its tightest window.",
 };
 
 /**

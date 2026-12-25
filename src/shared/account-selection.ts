@@ -34,7 +34,7 @@ function isStale(usage: AccountUsage | undefined, now: number): boolean {
 export function accountExhausted(usage: AccountUsage | undefined, now: number): { exhausted: boolean; resetsAt: number | null } {
   const resets: Array<number | null> = [];
   for (const window of usage?.snapshot?.windows ?? []) {
-    if (window.usedPercent >= 100 && (window.resetsAt === null || window.resetsAt > now)) resets.push(window.resetsAt);
+    if (window.usedPercent >= 100 && windowCounts(window, now)) resets.push(window.resetsAt);
   }
   const limitResetAt = usage?.limitResetAt ?? null;
   if (limitResetAt !== null && limitResetAt > now) resets.push(limitResetAt);
@@ -43,13 +43,17 @@ export function accountExhausted(usage: AccountUsage | undefined, now: number): 
   return { exhausted: true, resetsAt: known.length > 0 ? Math.max(...known) : null };
 }
 
-/** Balanced score: the quota left in the window that resets first; with no future reset, in the fullest window. */
+/** A window whose reset has passed counts as reset: what it had used no longer holds. */
+function windowCounts(window: UsageWindow, now: number): boolean {
+  return window.resetsAt === null || window.resetsAt > now;
+}
+
+/**
+ * Balanced score: the quota left in the tightest window, so accounts with different windows compare fairly (a session
+ * that has just reset does not hide a week that is nearly used up).
+ */
 function balancedScore(snapshot: UsageSnapshot, now: number): number {
-  const future = snapshot.windows.filter((window): window is UsageWindow & { resetsAt: number } =>
-    window.resetsAt !== null && window.resetsAt > now);
-  if (future.length === 0) return 100 - Math.max(...snapshot.windows.map(window => window.usedPercent));
-  const soonest = future.reduce((best, window) => (window.resetsAt < best.resetsAt ? window : best));
-  return 100 - soonest.usedPercent;
+  return 100 - Math.max(0, ...snapshot.windows.filter(window => windowCounts(window, now)).map(window => window.usedPercent));
 }
 
 /** The item with the largest score; ties keep the earlier item, so the caller's order breaks them. */
@@ -103,8 +107,9 @@ function earliestReset(accounts: readonly AgentAccount[], usage: ReadonlyMap<str
 
 /**
  * The account one launch uses. A pin wins over the policy, even when exhausted (then `warning` says so). Otherwise
- * `sequential` takes the first account in `order` that is not exhausted; `balanced` takes the most quota left, and
- * round-robins when no account has usage yet. When every account is exhausted, the caller gets the earliest reset.
+ * `sequential` takes the first account in `order` that is not exhausted; `balanced` takes the one with the most quota
+ * left in its tightest window, and round-robins when no account has usage yet. When every account is exhausted, the
+ * caller gets the earliest reset.
  */
 export function selectAccount(input: AccountSelectionInput): AccountSelection {
   const { accounts, policy, usage, now, pin } = input;
