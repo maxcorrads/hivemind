@@ -37,8 +37,8 @@ lifetime, two active uploads per actor and four per database. SQLite reservation
 coordinate simultaneous local processes, not just JavaScript promises. A declared
 length reserves that many bytes; an unknown length conservatively reserves the
 full file cap. Actual streamed size is always checked, including dishonest lengths.
-The 8 GiB quota counts logical committed attachment sizes plus active reservations;
-deduplicated attachments still count separately. This is not a guarantee about
+The 32 GiB quota counts each stored blob once, however many attachments share it,
+plus active reservations. This is not a guarantee about
 whole-hive disk usage, SQLite journals, pre-existing orphan blobs or OS buffering.
 `hivemind gc` retains its documented orphan/unbound-file cleanup role; disk-full
 writes return a controlled storage error. Deleting attachment metadata updates the

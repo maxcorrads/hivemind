@@ -5,7 +5,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Hive } from './hive.ts';
-import { countRows, deleteRows, findRow, readValue, setAgentPresence, snapshotTables } from './test-fixtures.ts';
+import { countRows, deleteRows, findRow, readValue, setAgentPresence, snapshotTables, updateRows } from './test-fixtures.ts';
 import { createApp } from './app.ts';
 import { startServer } from './serve.ts';
 import { readLimitedJson } from './ingress.ts';
@@ -121,6 +121,15 @@ test('quota accounts for committed metadata and in-flight reservation; lying len
   await assert.rejects(f.hive.files.createFile(f.human, { name: 'lie', mime: 'text/plain', body: body('xxx'), declaredBytes: 2 }), /large|reservation/);
   assert.equal(countRows(f.hive, 'upload_reservations'), 0);
   assert.equal(readValue(f.hive, 'upload_usage', 'bytes'), 0);
+});
+
+test('the default quota admits uploads up to 32 GiB and refuses the next byte', t => {
+  const GiB = 1024 ** 3;
+  const f = fixture(t), { uploads } = f.hive;
+  updateRows(f.hive, 'upload_usage', { bytes: 32 * GiB - 1 });
+  uploads.acquire(f.human.id, 1).release();
+  updateRows(f.hive, 'upload_usage', { bytes: 32 * GiB });
+  assert.throws(() => uploads.acquire(f.human.id, 1), /quota exhausted/);
 });
 
 test('stalled uploads enforce deadlines and remove temporary files and quota reservations', { timeout: 5000 }, async t => {
