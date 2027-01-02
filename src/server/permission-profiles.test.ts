@@ -27,7 +27,7 @@ const CONVERSATION = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 const CODEX_MCP = "-c mcp_servers.hivemind.default_tools_approval_mode=approve";
 /** Hivemind's approval mode, and the profile its MCP process learns (docs/worker-templates.md#launch-agent). */
 const codexTools = (profile: string) => `${CODEX_MCP} -c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=${profile}`;
-const CODEX_DEVELOPMENT = `-s workspace-write -c sandbox_workspace_write.network_access=true -c 'sandbox_workspace_write.writable_roots=[".git"]' -a never ${codexTools("development")}`;
+const CODEX_DEVELOPMENT = `-s workspace-write -c sandbox_workspace_write.network_access=true --add-dir .git -a never ${codexTools("development")}`;
 const spec = (software: string, permissionProfile?: TemplatePermissionProfile, patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({
   label: `${software} worker`, description: "Implement a task", software, model: "", effort: "", extraFlags: "",
   seniority: "mid", focus: "", maxConcurrent: 2, enabled: true, ...(permissionProfile ? { permissionProfile } : {}), ...patch });

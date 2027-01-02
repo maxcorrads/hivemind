@@ -346,9 +346,9 @@ tells Hivemind's MCP process the profile too (Codex hands an MCP server only the
 name `hivemind`, as `hivemind mcp-config --codex` writes it: without it Codex refuses to start. Codex's `workspace-write`
 sandbox alone has no network and keeps `.git` read-only, so a worker could neither fetch nor commit. Development
 therefore adds `-c sandbox_workspace_write.network_access=true` and makes the `.git` folder of the folder it starts in,
-the project's worktree, writable (`sandbox_workspace_write.writable_roots`), so the worker can create its worktree
+the project's worktree, writable (`--add-dir .git`), so the worker can create its worktree
 inside the project folder and commit there. A worktree outside the project folder stays read-only. Codex's sandbox
-limits writes and the network, not reads. Checked with `codex sandbox` (Codex CLI 0.177).
+limits writes and the network, not reads. Checked with Codex CLI 0.178 and 0.180.
 
 **Cursor.** Its CLI has no read-only sandbox, so Read-only passes nothing and its workers can change files. Cursor's
 `--mode=ask` is not used for it: Hivemind has not verified that a worker in that mode can still call Hivemind's tools

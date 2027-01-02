@@ -96,7 +96,7 @@ test("Codex gets its sandbox and never asks; Cursor what its CLI has; another CL
     `-c mcp_servers.hivemind.default_tools_approval_mode=approve -c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=${profile}`;
   assert.equal(permissionProfileFlags("codex", "read-only"), `-s read-only -a never ${mcp("read-only")}`);
   assert.equal(permissionProfileFlags("codex", "development"), "-s workspace-write -c sandbox_workspace_write.network_access=true " +
-    `-c 'sandbox_workspace_write.writable_roots=[".git"]' -a never ${mcp("development")}`, "Development can fetch and commit inside the project");
+    `--add-dir .git -a never ${mcp("development")}`, "Development can fetch and commit inside the project");
   assert.equal(permissionProfileFlags("codex", "full"), `-s danger-full-access -a never ${mcp("full")}`);
   assert.equal(permissionProfileFlags("cursor", "read-only"), "", "Cursor's CLI has no read-only setting");
   assert.equal(permissionProfileFlags("cursor", "development"), "--sandbox enabled");

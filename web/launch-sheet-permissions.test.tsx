@@ -33,7 +33,7 @@ const codexTools = (profile: string) =>
   `-a never -c mcp_servers.hivemind.default_tools_approval_mode=approve -c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=${profile}`;
 const READ_ONLY = `-s read-only ${codexTools("read-only")}`;
 const DEVELOPMENT = "-s workspace-write -c sandbox_workspace_write.network_access=true " +
-  `-c 'sandbox_workspace_write.writable_roots=[".git"]' ${codexTools("development")}`;
+  `--add-dir .git ${codexTools("development")}`;
 const FULL = `-s danger-full-access ${codexTools("full")}`;
 const escaped = (text: string) => text.replace(/[[\]().*$]/g, "\\$&");
 

@@ -140,11 +140,13 @@ export function claudeSettingsWithProfile(base: unknown, profile: PermissionProf
  * Codex's sandbox for each profile; `-a never` everywhere, so what the sandbox refuses fails instead of asking.
  * Codex's `workspace-write` alone has no network and keeps `.git` read-only, so a worker could neither fetch nor
  * commit: Development turns the network on and makes the `.git` folder of the folder it starts in writable, so
- * worktrees and commits inside the project work. Checked with `codex sandbox` (Codex CLI 0.177).
+ * worktrees and commits inside the project work. `--add-dir` resolves the relative path itself; the same folder as
+ * `-c sandbox_workspace_write.writable_roots` stops Codex 0.180 at start once a `-c mcp_servers…` is there too. Checked
+ * with a commit under Codex CLI 0.178 and 0.180.
  */
 const CODEX_SANDBOX: Record<PermissionProfile, string> = {
   "read-only": "-s read-only",
-  development: `-s workspace-write -c sandbox_workspace_write.network_access=true -c 'sandbox_workspace_write.writable_roots=[".git"]'`,
+  development: `-s workspace-write -c sandbox_workspace_write.network_access=true --add-dir .git`,
   full: "-s danger-full-access",
 };
 
