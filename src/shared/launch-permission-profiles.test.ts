@@ -32,7 +32,7 @@ const capture = (name: string) =>
 
 test("Codex gets its sandbox and approval policy for each profile, before the model and the conversation", () => {
   for (const [profile, sandbox] of [["read-only", "-s read-only"], ["development", "-s workspace-write -c sandbox_workspace_write.network_access=true " +
-    `-c 'sandbox_workspace_write.writable_roots=[".git"]'`], ["full", "-s danger-full-access"]] as const) {
+    "--add-dir .git"], ["full", "-s danger-full-access"]] as const) {
     // Its MCP process learns the profile too (docs/worker-templates.md#launch-agent).
     const tools = `${CODEX_MCP} -c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=${profile}`;
     assert.equal(permissionProfileFlags("codex", profile), `${sandbox} -a never ${tools}`);
@@ -48,7 +48,7 @@ test("Codex gets its sandbox and approval policy for each profile, before the mo
     const result = spawnSync(shell!, args, { input: capture("codex") + buildLaunchBlock(input), encoding: "utf8", env: childEnv() });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), ["-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true",
-      "-c", 'sandbox_workspace_write.writable_roots=[".git"]', "-a", "never", "-c",
+      "--add-dir", ".git", "-a", "never", "-c",
       "mcp_servers.hivemind.default_tools_approval_mode=approve", "-c", "mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=development",
       "-c", codexNotifyOverride().slice("-c '".length, -1), "--search", buildLaunchPrompt(input)]);
   }
