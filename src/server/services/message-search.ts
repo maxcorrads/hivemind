@@ -35,9 +35,11 @@ const HIT = "m.id, m.seq, c.name AS channelName, c.type AS channelType";
  * SQL over a message `m`, with one LIKE parameter: a file its question set names on a question or an option matches
  * by name. A set's files show on its card only while their message is in the set's channel (a thread that moved left
  * a file posted outside it behind), so only those match, as only those show.
+ * CROSS JOIN fixes the order: the set's few file ids first, each file by its id. Left to choose, SQLite read every
+ * message of the channel and its files for each set, seconds per search in a large hive.
  */
-const QUESTION_FILE_MATCH = `SELECT 1 FROM question_sets qs, json_tree(qs.questions) ref
-  JOIN attachments qa ON qa.id = ref.value JOIN messages qm ON qm.id = qa.message_id
+const QUESTION_FILE_MATCH = `SELECT 1 FROM question_sets qs CROSS JOIN json_tree(qs.questions) ref
+  CROSS JOIN attachments qa ON qa.id = ref.value CROSS JOIN messages qm ON qm.id = qa.message_id
   WHERE qs.message_id = m.id AND ref.type = 'text' AND ref.path LIKE '%.attachmentIds'
     AND qm.channel_id = m.channel_id AND qa.name LIKE ? ESCAPE '\\'`;
 

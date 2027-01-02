@@ -19,8 +19,15 @@ export const MMAP_BYTES = 1024 * 1024 * 1024;
  */
 export const JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
-/** Per-connection settings of every Hive connection (the server and `hivemind gc`), after journal_mode. */
+/**
+ * Per-connection settings of every Hive connection (the server and `hivemind gc`), after journal_mode.
+ *
+ * `synchronous = NORMAL`: a commit writes to the WAL without waiting for the disk (fsync); the checkpoints still wait,
+ * on their own thread. On a busy disk that wait held up every request, for seconds at worst. In WAL mode this cannot
+ * corrupt the database: a power cut or a system crash can lose the last commits, a crash of the server alone none.
+ */
 export function applyConnectionSettings(db: DatabaseSync): void {
+  db.exec("PRAGMA synchronous = NORMAL");
   db.exec(`PRAGMA mmap_size = ${MMAP_BYTES}`);
   db.exec(`PRAGMA cache_size = -${PAGE_CACHE_KIB}`);
   db.exec(`PRAGMA journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES}`);

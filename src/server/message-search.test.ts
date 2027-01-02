@@ -9,7 +9,8 @@ import type { Agent } from "../shared/types.ts";
 import { Hive } from "./hive.ts";
 import { startSearchIndexBackfill } from "./maintenance.ts";
 import { ftsMatchExpression, SEARCH_SCAN_SCOPE, SEARCH_SHORT_WINDOW } from "./services/message-search.ts";
-import { deleteRows, insertRows, legacySearchSeqs, listRows, queryPlan, resetSearchIndex, searchIndexSeqs, seedMessages, updateRows } from "./test-fixtures.ts";
+import { deleteRows, insertRows, legacySearchSeqs, listRows, queryPlan, resetSearchIndex, searchIndexSeqs, seedMessages, seedPlannerStatistics, updateRows,
+  type PlannerStatistic } from "./test-fixtures.ts";
 
 // docs/search.md: the FTS5 index only narrows which messages the exact check runs on, so search must return what
 // the LIKE search before it returned. `legacySearch` is that search, verbatim, as the oracle.
@@ -225,6 +226,38 @@ test("through the index too, a question set is found by a file it names that was
   const result = hive.messageQueries.searchMessages(human, { q: "zebra-schema", project: project.slug });
   assert.deepEqual(result.hits.map(hit => hit.seq), [asked.seq, sent.seq], "the set and the send, newest first");
   assert.deepEqual(result.hits[0]!.attachments, ["zebra-schema.png"], "the set's hit lists the file its card shows");
+});
+
+/** Statistics of a large hive: 20 messages per channel on average, though its question sets sit in the largest ones. */
+const LARGE_HIVE_STATISTICS: PlannerStatistic[] = [
+  ["messages", "idx_messages_channel_thread_seq", "66000 20 10 1"],
+  ["messages", "idx_messages_thread_author_seq", "66000 36 12 1"],
+  ["messages", "sqlite_autoindex_messages_1", "66000 1"],
+  ["attachments", "idx_attachments_message", "12700 1"],
+  ["attachments", "idx_attachments_sha256", "12700 2"],
+  ["attachments", "sqlite_autoindex_attachments_1", "12700 1"],
+  ["question_sets", "sqlite_autoindex_question_sets_1", "130 1"],
+];
+
+test("a question set's files are read by their ids, whatever the hive's statistics say", async t => {
+  const hive = setup(t);
+  const { human, brain } = await corpus(hive);
+  const project = hive.projects.getProject(brain.projectId!);
+  // With these SQLite preferred to read each channel's messages and files.
+  seedPlannerStatistics(hive, LARGE_HIVE_STATISTICS);
+  const calls: { sql: string; args: SQLInputValue[] }[] = [];
+  const prepare = hive.db.prepare.bind(hive.db);
+  const mock = t.mock.method(hive.db, "prepare", (sql: string) => {
+    const statement = prepare(sql), all = statement.all.bind(statement) as (...args: SQLInputValue[]) => unknown;
+    Object.defineProperty(statement, "all", { value: (...args: SQLInputValue[]) => { calls.push({ sql, args }); return all(...args); } });
+    return statement;
+  });
+  hive.messageQueries.searchMessages(human, { q: "deploy", project: project.slug });
+  mock.mock.restore();
+  const sets = calls.find(call => /FROM question_sets qs\s+CROSS JOIN messages m/.test(call.sql))!;
+  const plan = queryPlan(hive, sets.sql, sets.args);
+  assert.match(plan, /SEARCH qa USING INDEX sqlite_autoindex_attachments_1 \(id=\?\)/);
+  assert.match(plan, /SEARCH qm USING INDEX sqlite_autoindex_messages_1 \(id=\?\)/);
 });
 
 test("the index follows inserts, edits, moves, renames and deletes", async t => {
