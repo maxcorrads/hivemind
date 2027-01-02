@@ -555,7 +555,7 @@ ZIP), because files are served inline from the Human UI's origin, where an HTML 
 SVG file would run its script with the Human's powers.
 
 - **Upload.** Any type is accepted, with the current limits (512 MB per file, the
-  8 GiB quota, at most 4 per message) and the refusal of sensitive files
+  32 GiB quota, at most 4 per message) and the refusal of sensitive files
   (keys, `.env*`, `~/.ssh`, …).
 - **Preview.** Only a safe list renders inline: raster images (not SVG), video
   (MP4, WebM, QuickTime), audio (MP3, M4A, WAV, Ogg, WebM), PDF and plain text.

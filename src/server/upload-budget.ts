@@ -5,7 +5,7 @@ import { UPLOAD_DEADLINE_MS } from '../shared/api-contract.ts';
 
 export type UploadLimits = { totalBytes: number; active: number; perActor: number; deadlineMs: number };
 export const DEFAULT_UPLOAD_LIMITS: UploadLimits = {
-  totalBytes: 8 * 1024 * 1024 * 1024, active: 4, perActor: 2, deadlineMs: UPLOAD_DEADLINE_MS,
+  totalBytes: 32 * 1024 * 1024 * 1024, active: 4, perActor: 2, deadlineMs: UPLOAD_DEADLINE_MS,
 };
 type Host = { db: DatabaseSync; transaction<T>(work: () => T): T };
 export class UploadBudget {
