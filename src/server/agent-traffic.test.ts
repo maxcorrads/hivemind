@@ -48,9 +48,13 @@ test("the Human snapshot shows the exact JSON bytes each agent received, join in
   const id = joined.json.agent.id as string;
   const me = await call("GET", "/api/agent/me", undefined, joined.json.token);
   const roster = await call("GET", "/api/agent/agents", undefined, joined.json.token);
+  const missing = await call("GET", "/api/agent/tasks/unknown", undefined, joined.json.token);
+  assert.equal(missing.status, 404);
   const view = (await traffic())[id]!;
-  assert.equal(view.calls, 3);
-  assert.equal(view.bytes, joined.bytes + me.bytes + roster.bytes);
+  assert.equal(view.calls, 4);
+  assert.equal(view.bytes, joined.bytes + me.bytes + roster.bytes + missing.bytes);
+  assert.deepEqual(Object.keys(view.routes).sort(),
+    ["/api/agent/agents", "/api/agent/join", "/api/agent/me", "/api/agent/tasks/:id"], "the route that answered, as its pattern");
   assert.deepEqual(view.routes["/api/agent/join"], { bytes: joined.bytes, calls: 1 });
   assert.deepEqual(view.routes["/api/agent/me"], { bytes: me.bytes, calls: 1 });
 });

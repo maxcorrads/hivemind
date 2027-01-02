@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { Hono, type Context, type ErrorHandler } from "hono";
+import { routePath } from "hono/route";
 import { requestJson, validateRequest } from "./api-input.ts";
 import { integerArgument, uploadLength } from "../shared/api-contract.ts";
 import { DEFAULT_WAIT_MS, HiveError, type Agent } from "../shared/types.ts";
@@ -416,6 +417,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   const agent = new Hono();
   const jsonBytes = async (res: Response) =>
     res.headers.get('content-type')?.startsWith('application/json') ? (await res.clone().arrayBuffer()).byteLength : null;
+  // Traffic is kept per route that answered. After next(), routePath(c) is this middleware's own path, so it reads the last
+  // matched route: no two agent routes match the same request, and no catch-all follows them.
   agent.use('*', async (c, next) => {
     if (c.req.path === '/api/agent/join' && c.req.method === 'POST') {
       await validateRequest(c.req.raw);
@@ -423,7 +426,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       const bytes = await jsonBytes(c.res);
       if (bytes !== null && c.res.ok) {
         const id = ((await c.res.clone().json()) as { agent?: { id?: unknown } }).agent?.id;
-        if (typeof id === 'string') hive.traffic.record(id, c.req.routePath, bytes);
+        if (typeof id === 'string') hive.traffic.record(id, routePath(c, -1), bytes);
       }
       return;
     }
@@ -437,7 +440,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     hive.identity.touch(me.id, true); c.set('me', me); c.set('token', token);
     await next();
     const bytes = await jsonBytes(c.res);
-    if (bytes !== null) hive.traffic.record(me.id, c.req.routePath, bytes);
+    if (bytes !== null) hive.traffic.record(me.id, routePath(c, -1), bytes);
     // A turn's end and a prompt report are the CLI's, not the agent's: they say it stopped or waits, so neither counts as
     // its action.
     if (c.res.ok && !["/api/agent/ping", "/api/agent/wait", "/api/agent/inbox/session", "/api/agent/turn-ended", "/api/agent/prompt"]
