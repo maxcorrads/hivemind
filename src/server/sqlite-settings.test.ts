@@ -26,3 +26,9 @@ test("the hive's connection reads through a memory map with a 64 MB page cache",
   const sent = hive.messages.postMessage(human, { channel: "general", body: "mapped" });
   assert.equal(hive.messageQueries.getMessageById(sent.id).body, "mapped");
 });
+
+test("commits do not wait for the disk: synchronous is NORMAL, in WAL mode only", t => {
+  const { hive } = tempHive(t);
+  assert.equal(pragmaValue(hive, "journal_mode"), "wal", "NORMAL is safe from corruption with the WAL");
+  assert.equal(pragmaValue(hive, "synchronous"), 1);
+});
